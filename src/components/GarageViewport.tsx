@@ -2,21 +2,27 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildKartMesh, detectSoftwareWebGL } from '../game/models';
+import { buildKartMesh, detectSoftwareWebGL, disposeObject3D } from '../game/models';
 import { createContactShadowTexture, createGarageFloorTexture } from '../game/textures';
-import type { ChassisId, TireId } from '../game/types';
+import type { ChassisId, QualityMode, TireId } from '../game/types';
 
 interface GarageViewportProps {
   chassisId: ChassisId;
   tireId: TireId;
   playerColor: string;
+  quality: QualityMode;
 }
 
-export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewportProps) {
+export function GarageViewport({ chassisId, tireId, playerColor, quality }: GarageViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const turntableRef = useRef<THREE.Group | null>(null);
   const shadowTexRef = useRef<THREE.Texture | null>(null);
   const requestRenderRef = useRef<(() => void) | null>(null);
+  const isLightRef = useRef(quality === 'light');
+  isLightRef.current = quality === 'light';
+
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const softwareGlRef = useRef(false);
 
   // Initialize Three.js Garage scene once
   useEffect(() => {
@@ -24,15 +30,19 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
+    softwareGlRef.current = isSoftwareGl;
+    const lowPerf = isSoftwareGl || isLightRef.current;
+
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: !lowPerf,
       powerPreference: 'high-performance',
     });
+    rendererRef.current = renderer;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.toneMappingExposure = 1.14;
+    renderer.setPixelRatio(lowPerf ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = !lowPerf;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(renderer.domElement);
@@ -52,13 +62,13 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
       0.1,
       120
     );
-    camera.position.set(4.2, 2.55, 5.1);
+    camera.position.set(4.1, 2.45, 4.95);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.75, 0);
+    controls.target.set(0, 0.72, 0);
     controls.enablePan = false;
-    controls.minDistance = 3.2;
-    controls.maxDistance = 8.5;
+    controls.minDistance = 3.1;
+    controls.maxDistance = 8.2;
     controls.maxPolarAngle = Math.PI * 0.48;
     controls.minPolarAngle = 0.22;
     controls.enableDamping = !isSoftwareGl;
@@ -66,10 +76,10 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
     controls.autoRotateSpeed = 1.1;
 
     // 3-Point Garage Studio Lighting
-    const hemi = new THREE.HemisphereLight('#BAE6FD', '#1E293B', 0.8);
+    const hemi = new THREE.HemisphereLight('#BAE6FD', '#1E293B', 0.85);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#FFF7ED', 1.85);
+    const keyLight = new THREE.DirectionalLight('#FFF7ED', 1.9);
     keyLight.position.set(5, 9, 6);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
@@ -82,12 +92,12 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#38BDF8', 0.9);
+    const rimLight = new THREE.DirectionalLight('#38BDF8', 0.95);
     rimLight.position.set(-6, 4, -5);
     scene.add(rimLight);
 
     // Garage Pit Floor & Turntable Plinth
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = lowPerf ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
     const floorTex = createGarageFloorTexture(maxAniso);
     const floorGeo = new THREE.PlaneGeometry(36, 36);
     floorGeo.rotateX(-Math.PI * 0.5);
@@ -97,11 +107,10 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
       metalness: 0.15,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.receiveShadow = !isSoftwareGl;
+    floor.receiveShadow = !lowPerf;
     scene.add(floor);
 
-    // Turntable Platform
-    const plinthGeo = new THREE.CylinderGeometry(2.35, 2.55, 0.18, 40);
+    const plinthGeo = new THREE.CylinderGeometry(2.35, 2.55, 0.18, 36);
     const plinthMat = new THREE.MeshStandardMaterial({
       color: '#1E293B',
       roughness: 0.42,
@@ -109,17 +118,16 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
     });
     const plinth = new THREE.Mesh(plinthGeo, plinthMat);
     plinth.position.y = 0.09;
-    plinth.receiveShadow = !isSoftwareGl;
+    plinth.receiveShadow = !lowPerf;
     scene.add(plinth);
 
-    const ringGeo = new THREE.RingGeometry(2.22, 2.34, 48);
+    const ringGeo = new THREE.RingGeometry(2.22, 2.34, 40);
     ringGeo.rotateX(-Math.PI * 0.5);
     const ringMat = new THREE.MeshBasicMaterial({ color: '#F59E0B' });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.position.y = 0.185;
     scene.add(ring);
 
-    // Back Garage Wall & Overhead Light Bars + Pit Tool Cabinets
     const wallMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.8 });
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(28, 9, 0.5), wallMat);
     backWall.position.set(0, 4.5, -7.5);
@@ -139,7 +147,6 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
     cabinetR.position.x = 10.5;
     scene.add(cabinetL, cabinetR);
 
-    // Kart Turntable Group
     const turntable = new THREE.Group();
     turntable.position.y = 0.18;
     scene.add(turntable);
@@ -230,17 +237,27 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
       ro.disconnect();
       controls.removeEventListener('change', onControlChange);
       controls.dispose();
+      disposeObject3D(scene);
       envTex.dispose();
       floorTex.dispose();
       shadowTex.dispose();
       renderer.dispose();
+      rendererRef.current = null;
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
   }, []);
 
-  // Rebuild kart mesh whenever 骨格 / タイヤ / color changes
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || softwareGlRef.current) return;
+    const lowPerf = quality === 'light';
+    renderer.setPixelRatio(lowPerf ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = !lowPerf;
+  }, [quality]);
+
+  // Rebuild kart mesh whenever 骨格 / タイヤ / color changes & dispose previous geometry
   useEffect(() => {
     const turntable = turntableRef.current;
     if (!turntable) return;
@@ -248,18 +265,20 @@ export function GarageViewport({ chassisId, tireId, playerColor }: GarageViewpor
     while (turntable.children.length > 0) {
       const child = turntable.children[0];
       turntable.remove(child);
+      disposeObject3D(child);
     }
 
     const rig = buildKartMesh(
       chassisId,
       tireId,
       playerColor,
-      shadowTexRef.current ?? undefined
+      shadowTexRef.current ?? undefined,
+      !softwareGlRef.current && quality !== 'light'
     );
     rig.root.rotation.y = Math.PI * 0.15;
     turntable.add(rig.root);
     requestRenderRef.current?.();
-  }, [chassisId, tireId, playerColor]);
+  }, [chassisId, tireId, playerColor, quality]);
 
   return (
     <div

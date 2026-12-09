@@ -2,6 +2,8 @@ import Peer, { type DataConnection } from 'peerjs';
 import { PLAYER_COLORS } from '../game/catalog';
 import type {
   ChassisId,
+  CourseId,
+  GameEdition,
   NetMessage,
   PlayerLobbyInfo,
   RoomSettings,
@@ -22,7 +24,7 @@ function generateRoomCode(): string {
   for (let i = 0; i < 5; i++) {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
-  return `SHIBA-${out}`;
+  return `KASHIWA-${out}`;
 }
 
 const PEER_CONFIG = {
@@ -44,6 +46,7 @@ export class PeerRoomManager {
   private hostConn: DataConnection | null = null;
   private players: PlayerLobbyInfo[] = [];
   private settings: RoomSettings = {
+    edition: 'shiba',
     courseId: 'outer',
     laps: 3,
     cpuCount: 3,
@@ -80,12 +83,19 @@ export class PeerRoomManager {
   createRoom(
     hostName: string,
     chassisId: ChassisId,
-    tireId: TireId
+    tireId: TireId,
+    edition: GameEdition = 'shiba',
+    courseId: CourseId = 'outer'
   ): Promise<string> {
     this.destroy();
     this.isHost = true;
     this.roomId = generateRoomCode();
     this.colorCursor = 0;
+    this.settings = {
+      ...this.settings,
+      edition,
+      courseId,
+    };
     this.callbacks.onStatusChange('connecting');
 
     return new Promise((resolve, reject) => {

@@ -1,11 +1,20 @@
 import { useState } from 'react';
 import { ArrowLeft, Check, Copy, Crown, SlidersHorizontal } from 'lucide-react';
-import { CHASSIS_CATALOG, computeKartStats, TIRE_CATALOG } from '../game/catalog';
+import { getCampusDataForCourse } from '../game/campus';
+import {
+  CHASSIS_CATALOG,
+  computeKartStats,
+  EDITION_META,
+  getAvailableChassisIds,
+  getAvailableTireIds,
+  getEditionFromCourseId,
+  TIRE_CATALOG,
+} from '../game/catalog';
 import { COURSES } from '../game/tracks';
 import type {
   ChassisId,
-  CourseId,
   CpuDifficulty,
+  GameEdition,
   PlayerLobbyInfo,
   PlayMode,
   RoomSettings,
@@ -29,6 +38,12 @@ interface GarageLobbyProps {
   onOpenKeyConfig: () => void;
 }
 
+function getEditionViewBox(edition: GameEdition): string {
+  if (edition === 'senshu') return '-240 -240 520 460';
+  if (edition === 'ultra') return '-255 -305 1040 625';
+  return '-240 -295 480 615';
+}
+
 export function GarageLobby({
   playMode,
   roomId,
@@ -47,6 +62,12 @@ export function GarageLobby({
 }: GarageLobbyProps) {
   const [partTab, setPartTab] = useState<'chassis' | 'tire'>('chassis');
   const [copied, setCopied] = useState(false);
+
+  const edition = settings.edition ?? getEditionFromCourseId(settings.courseId);
+  const editionMeta = EDITION_META[edition];
+  const availableChassis = getAvailableChassisIds(edition);
+  const availableTires = getAvailableTireIds(edition);
+  const campus = getCampusDataForCourse(settings.courseId);
 
   const isHost = playMode === 'solo' || playMode === 'host';
   const stats = computeKartStats(chassisId, tireId);
@@ -69,7 +90,7 @@ export function GarageLobby({
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-6">
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-4">
-        <div className="pointer-events-auto flex items-center gap-3">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onLeaveLobby}
@@ -87,6 +108,13 @@ export function GarageLobby({
             <span className="text-sm font-bold text-white whitespace-nowrap">
               {localPlayer?.name ?? 'プレイヤー'} のガレージ
             </span>
+          </div>
+
+          <div
+            data-testid="lobby-edition-badge"
+            className="px-3 py-2 rounded-xl bg-slate-900/92 border border-white/15 text-xs font-extrabold text-amber-300 whitespace-nowrap"
+          >
+            {editionMeta.title}
           </div>
 
           {playMode !== 'solo' && roomId && (
@@ -115,7 +143,7 @@ export function GarageLobby({
       <div className="flex-1 flex items-center justify-end my-2 min-h-0">
         <aside
           aria-label="ルーム設定と参加プレイヤー"
-          className="pointer-events-auto w-full max-w-[330px] max-h-full overflow-y-auto bg-slate-950/90 border border-slate-700/90 rounded-2xl p-4 shadow-2xl space-y-4"
+          className="pointer-events-auto w-full max-w-[335px] max-h-full overflow-y-auto bg-slate-950/90 border border-slate-700/90 rounded-2xl p-4 shadow-2xl space-y-4"
         >
           <div>
             <div className="flex items-center justify-between mb-2.5">
@@ -129,13 +157,30 @@ export function GarageLobby({
               {/* Course Select + Live Course Minimap Preview */}
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-300">コース (全3コース)</label>
+                  <label className="block text-xs font-semibold text-slate-300">
+                    コース (全{editionMeta.courseIds.length}コース)
+                  </label>
                   <span className="text-[10px] text-amber-300 font-semibold">
                     {Math.round(COURSES[settings.courseId].totalLength)}m
                   </span>
                 </div>
                 <div className="mb-2 rounded-xl bg-slate-900 border border-slate-800 p-2 flex items-center gap-2.5">
-                  <svg viewBox="-235 -290 470 590" className="w-16 h-20 shrink-0" aria-hidden="true">
+                  <svg
+                    viewBox={getEditionViewBox(edition)}
+                    className={edition === 'ultra' ? 'w-24 h-16 shrink-0' : 'w-16 h-20 shrink-0'}
+                    aria-hidden="true"
+                  >
+                    {campus.buildings.map((b) => (
+                      <rect
+                        key={b.id}
+                        x={-b.width * 0.5}
+                        y={-b.depth * 0.5}
+                        width={b.width}
+                        height={b.depth}
+                        transform={`translate(${b.x} ${b.z}) rotate(${(-b.rotY * 180) / Math.PI})`}
+                        fill="#1E293B"
+                      />
+                    ))}
                     <path
                       d={
                         COURSES[settings.courseId].samples
@@ -144,8 +189,8 @@ export function GarageLobby({
                           .join(' ') + ' Z'
                       }
                       fill="none"
-                      stroke="#F59E0B"
-                      strokeWidth="22"
+                      stroke={edition === 'senshu' ? '#10B981' : edition === 'ultra' ? '#38BDF8' : '#F59E0B'}
+                      strokeWidth={edition === 'ultra' ? '28' : '22'}
                       strokeLinejoin="round"
                     />
                     {COURSES[settings.courseId].gaps.map((g) => (
@@ -158,7 +203,7 @@ export function GarageLobby({
                   </div>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5">
-                  {(['outer', 'inner', 'cross'] as CourseId[]).map((cid) => {
+                  {editionMeta.courseIds.map((cid) => {
                     const c = COURSES[cid];
                     const active = settings.courseId === cid;
                     return (
@@ -180,10 +225,10 @@ export function GarageLobby({
                 </div>
               </div>
 
-              {/* Laps & CPU Count */}
-              <div className="grid grid-cols-2 gap-2.5">
+              {/* Laps & CPU Count + Items */}
+              <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label htmlFor="lobby-laps" className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label htmlFor="lobby-laps" className="block text-[11px] font-semibold text-slate-300 mb-1">
                     ラップ数
                   </label>
                   <select
@@ -193,8 +238,9 @@ export function GarageLobby({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, laps: Number(e.target.value) })
                     }
-                    className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400"
+                    className="w-full px-2 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400"
                   >
+                    <option value={1}>1周</option>
                     <option value={2}>2周</option>
                     <option value={3}>3周</option>
                     <option value={5}>5周</option>
@@ -202,7 +248,7 @@ export function GarageLobby({
                 </div>
 
                 <div>
-                  <label htmlFor="lobby-cpu" className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label htmlFor="lobby-cpu" className="block text-[11px] font-semibold text-slate-300 mb-1">
                     CPU人数
                   </label>
                   <select
@@ -212,50 +258,25 @@ export function GarageLobby({
                     onChange={(e) =>
                       onUpdateSettings({ ...settings, cpuCount: Number(e.target.value) })
                     }
-                    className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400"
+                    className="w-full px-2 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400"
                   >
                     <option value={0}>0人</option>
                     <option value={2}>2人</option>
                     <option value={3}>3人</option>
                     <option value={5}>5人</option>
-                    <option value={7}>7人 (8台)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* CPU Difficulty & Items */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label htmlFor="lobby-diff" className="block text-xs font-semibold text-slate-300 mb-1">
-                    CPUつよさ
-                  </label>
-                  <select
-                    id="lobby-diff"
-                    disabled={!isHost}
-                    value={settings.cpuDifficulty}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        cpuDifficulty: e.target.value as CpuDifficulty,
-                      })
-                    }
-                    className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400"
-                  >
-                    <option value="easy">かんたん</option>
-                    <option value="normal">ふつう</option>
-                    <option value="hard">つよい</option>
+                    <option value={7}>7人</option>
                   </select>
                 </div>
 
                 <div>
-                  <span className="block text-xs font-semibold text-slate-300 mb-1">アイテム</span>
+                  <span className="block text-[11px] font-semibold text-slate-300 mb-1">アイテム</span>
                   <button
                     type="button"
                     disabled={!isHost}
                     onClick={() =>
                       onUpdateSettings({ ...settings, itemsEnabled: !settings.itemsEnabled })
                     }
-                    className={`w-full px-2.5 py-2 rounded-lg border text-xs font-bold ${
+                    className={`w-full px-2 py-2 rounded-lg border text-xs font-bold ${
                       settings.itemsEnabled
                         ? 'bg-emerald-900/60 border-emerald-500 text-emerald-200'
                         : 'bg-slate-900 border-slate-700 text-slate-400'
@@ -264,6 +285,54 @@ export function GarageLobby({
                     {settings.itemsEnabled ? 'あり' : 'なし'}
                   </button>
                 </div>
+              </div>
+
+              {/* Gemini CPU Difficulty Selector */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-xs font-semibold text-slate-300">CPUつよさ</span>
+                  <span className="text-[10px] font-bold text-sky-300 bg-sky-950/80 border border-sky-500/40 px-2 py-0.5 rounded-md">
+                    Gemini AI 搭載
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'easy', label: 'かんたん' },
+                      { id: 'normal', label: 'ふつう' },
+                      { id: 'hard', label: 'つよい' },
+                    ] as const
+                  ).map((diff) => {
+                    const active = settings.cpuDifficulty === diff.id;
+                    return (
+                      <button
+                        key={diff.id}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() =>
+                          onUpdateSettings({
+                            ...settings,
+                            cpuDifficulty: diff.id as CpuDifficulty,
+                          })
+                        }
+                        className={`px-2 py-2 rounded-xl border text-center transition-colors ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400 text-white'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                        } ${!isHost ? 'opacity-75 cursor-default' : 'cursor-pointer'}`}
+                      >
+                        <div className="text-xs font-bold">{diff.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {settings.cpuDifficulty === 'easy'
+                    ? '初級: スピードはプレイヤーと同じ・ゆったりしたライン取りと控えめな技量'
+                    : settings.cpuDifficulty === 'hard'
+                      ? '上級: スピードはプレイヤーと同じ・Gemini高度思考で最速ライン＆ジャンプ加速を徹底'
+                      : '中級: スピードはプレイヤーと同じ・Gemini標準思考でバランス良く走行'}
+                </p>
               </div>
             </div>
           </div>
@@ -324,7 +393,7 @@ export function GarageLobby({
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  骨格 (フレーム)
+                  骨格 ({availableChassis.length}種)
                 </button>
                 <button
                   type="button"
@@ -335,7 +404,7 @@ export function GarageLobby({
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  タイヤ
+                  タイヤ ({availableTires.length}種)
                 </button>
               </div>
               <span className="text-xs text-slate-400 truncate">
@@ -347,7 +416,7 @@ export function GarageLobby({
 
             {partTab === 'chassis' ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {(Object.keys(CHASSIS_CATALOG) as ChassisId[]).map((cid) => {
+                {availableChassis.map((cid) => {
                   const item = CHASSIS_CATALOG[cid];
                   const active = chassisId === cid;
                   return (
@@ -356,20 +425,20 @@ export function GarageLobby({
                       type="button"
                       disabled={isReady}
                       onClick={() => onSelectChassis(cid)}
-                      className={`px-2.5 py-2.5 rounded-xl border text-center transition-colors ${
+                      className={`px-2 py-2 rounded-xl border text-center transition-colors ${
                         active
                           ? 'bg-amber-500/20 border-amber-400 text-white'
                           : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
                       } ${isReady ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
-                      <div className="text-[11px] font-bold whitespace-nowrap">{item.name}</div>
+                      <div className="text-[11px] font-bold whitespace-nowrap truncate">{item.name}</div>
                     </button>
                   );
                 })}
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {(Object.keys(TIRE_CATALOG) as TireId[]).map((tid) => {
+                {availableTires.map((tid) => {
                   const item = TIRE_CATALOG[tid];
                   const active = tireId === tid;
                   return (
@@ -378,13 +447,13 @@ export function GarageLobby({
                       type="button"
                       disabled={isReady}
                       onClick={() => onSelectTire(tid)}
-                      className={`px-2.5 py-2.5 rounded-xl border text-center transition-colors ${
+                      className={`px-2 py-2 rounded-xl border text-center transition-colors ${
                         active
                           ? 'bg-amber-500/20 border-amber-400 text-white'
                           : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
                       } ${isReady ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
-                      <div className="text-[11px] font-bold whitespace-nowrap">{item.name}</div>
+                      <div className="text-[11px] font-bold whitespace-nowrap truncate">{item.name}</div>
                     </button>
                   );
                 })}

@@ -1,5 +1,5 @@
 import { Pause, Volume2, VolumeX } from 'lucide-react';
-import { CAMPUS_BUILDINGS } from '../game/campus';
+import { getCampusDataForCourse } from '../game/campus';
 import { formatKeyCode, ITEM_METADATA } from '../game/catalog';
 import { COURSES } from '../game/tracks';
 import type { CourseId, ItemType, KeyBindings, RaceHudState } from '../game/types';
@@ -146,6 +146,7 @@ export function RaceHud({
   onPause,
 }: RaceHudProps) {
   const course = COURSES[courseId];
+  const campus = getCampusDataForCourse(courseId);
   const itemMeta = hud.heldItem ? ITEM_METADATA[hud.heldItem] : null;
   const rk = rankTextColor(hud.rank);
 
@@ -154,6 +155,13 @@ export function RaceHud({
       .filter((_, idx) => idx % 3 === 0)
       .map((s, idx) => `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.z.toFixed(1)}`)
       .join(' ') + ' Z';
+
+  const minimapViewBox =
+    campus.mode === 'senshu'
+      ? '-240 -240 520 460'
+      : campus.mode === 'ultra'
+        ? '-255 -305 1040 625'
+        : '-240 -295 480 615';
 
   // Speed bar fill ratio capped at 170 km/h display gauge
   const speedPct = Math.min(100, Math.round((hud.speedKmh / 165) * 100));
@@ -327,29 +335,77 @@ export function RaceHud({
 
         {/* Speedometer Gauge & Faithful Campus Minimap */}
         <div className="flex items-end gap-3">
-          <div className="bg-slate-950/88 border-2 border-white/20 rounded-2xl px-4 py-2.5 text-right min-w-[164px] shadow-xl">
-            <div className="font-display font-mono-num italic text-3xl font-black text-white hud-text-stroke leading-none">
-              <span data-testid="hud-speed">{hud.speedKmh}</span>
-              <span className="text-xs text-amber-400 ml-1 not-italic font-bold">km/h</span>
-            </div>
-            {/* Speed limiter gauge */}
-            <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-              <div
-                className={`h-full transition-all duration-75 ${
-                  hud.starActive || hud.boostActive ? 'bg-amber-400' : 'bg-sky-400'
-                }`}
-                style={{ width: `${speedPct}%` }}
-              />
-            </div>
-            <div className="text-[11px] text-slate-300 mt-1.5">
-              {formatKeyCode(bindings.jump)} ジャンプ · {formatKeyCode(bindings.item)} アイテム
+          <div className="flex flex-col items-end gap-2">
+            {hud.slipstreamPct > 5 && (
+              <div className="bg-cyan-950/90 border border-cyan-400/80 rounded-xl px-3 py-1.5 min-w-[168px] shadow-lg">
+                <div className="flex items-center justify-between text-[10px] font-bold text-cyan-200 mb-1">
+                  <span>スリップストリーム</span>
+                  <span>{hud.slipstreamPct}%</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-cyan-400 transition-all duration-75"
+                    style={{ width: `${Math.min(100, hud.slipstreamPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="bg-slate-950/88 border-2 border-white/20 rounded-2xl px-4 py-2.5 text-right min-w-[168px] shadow-xl">
+              <div className="font-display font-mono-num italic text-3xl font-black text-white hud-text-stroke leading-none">
+                <span data-testid="hud-speed">{hud.speedKmh}</span>
+                <span className="text-xs text-amber-400 ml-1 not-italic font-bold">km/h</span>
+              </div>
+              {/* Speed limiter gauge */}
+              <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    hud.starActive || hud.boostActive ? 'bg-amber-400' : 'bg-sky-400'
+                  }`}
+                  style={{ width: `${speedPct}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-slate-300 mt-1.5">
+                {formatKeyCode(bindings.item)} アイテム · ジャンプ台自動加速
+              </div>
             </div>
           </div>
 
-          <div className="hidden sm:block w-36 h-40 bg-slate-950/88 border-2 border-white/20 rounded-2xl p-2 shadow-xl">
-            <svg viewBox="-235 -290 470 590" className="w-full h-full" aria-label="芝柏コースミニマップ">
+          <div
+            className={`hidden sm:block ${
+              campus.mode === 'ultra' ? 'w-52 h-36' : 'w-36 h-40'
+            } bg-slate-950/88 border-2 border-white/20 rounded-2xl p-2 shadow-xl`}
+          >
+            <svg viewBox={minimapViewBox} className="w-full h-full" aria-label="コースミニマップ">
+              {/* Campus Grounds & Courts on Minimap */}
+              {campus.zones.map((z) => (
+                <rect
+                  key={z.id}
+                  x={-z.width * 0.5}
+                  y={-z.depth * 0.5}
+                  width={z.width}
+                  height={z.depth}
+                  transform={`translate(${z.x} ${z.z}) rotate(${(-z.rotY * 180) / Math.PI})`}
+                  fill={
+                    z.kind === 'soccer_oval'
+                      ? '#15803D'
+                      : z.kind === 'grass'
+                        ? '#365314'
+                        : z.kind === 'sand'
+                          ? '#785B3A'
+                          : z.kind === 'tennis'
+                            ? '#7C4D34'
+                            : z.kind === 'red_track'
+                              ? '#7F1D1D'
+                              : '#1E293B'
+                  }
+                  stroke={z.kind === 'soccer_oval' ? '#B93822' : undefined}
+                  strokeWidth={z.kind === 'soccer_oval' ? '10' : undefined}
+                  opacity={0.76}
+                />
+              ))}
               {/* Campus Building Silhouettes on Minimap */}
-              {CAMPUS_BUILDINGS.map((b) => (
+              {campus.buildings.map((b) => (
                 <rect
                   key={b.id}
                   x={-b.width * 0.5}
@@ -357,23 +413,23 @@ export function RaceHud({
                   width={b.width}
                   height={b.depth}
                   transform={`translate(${b.x} ${b.z}) rotate(${(-b.rotY * 180) / Math.PI})`}
-                  fill="#1E293B"
-                  stroke="#334155"
-                  strokeWidth="2"
+                  fill="#0F172A"
+                  stroke="#475569"
+                  strokeWidth="2.5"
                 />
               ))}
               <path
                 d={mapPath}
                 fill="none"
                 stroke="#0F172A"
-                strokeWidth="26"
+                strokeWidth={campus.mode === 'ultra' ? '28' : '24'}
                 strokeLinejoin="round"
               />
               <path
                 d={mapPath}
                 fill="none"
                 stroke="#64748B"
-                strokeWidth="15"
+                strokeWidth={campus.mode === 'ultra' ? '16' : '14'}
                 strokeLinejoin="round"
               />
               {/* Jump Gap Pit Markers */}

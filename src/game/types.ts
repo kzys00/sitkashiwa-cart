@@ -2,11 +2,36 @@ export type GameScreen = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover';
 
 export type PlayMode = 'solo' | 'host' | 'client';
 
-export type CourseId = 'outer' | 'inner' | 'cross';
+export type GameEdition = 'shiba' | 'senshu' | 'ultra';
 
-export type ChassisId = 'standard' | 'speedster' | 'buggy' | 'gt';
+export type CourseId =
+  | 'outer'
+  | 'inner'
+  | 'cross'
+  | 'senshu_oval'
+  | 'senshu_campus'
+  | 'senshu_cross'
+  | 'ultra_grand';
 
-export type TireId = 'normal' | 'slick' | 'offroad' | 'roller';
+export type ChassisId =
+  | 'standard'
+  | 'speedster'
+  | 'buggy'
+  | 'gt'
+  | 'senshu_green'
+  | 'matsudo_wing'
+  | 'senshu_dome'
+  | 'senshu_turbo';
+
+export type TireId =
+  | 'normal'
+  | 'slick'
+  | 'offroad'
+  | 'roller'
+  | 'turf_grip'
+  | 'track_slick'
+  | 'matsudo_heavy'
+  | 'wing_aero';
 
 export type ItemType =
   | 'nerikeshi'
@@ -19,8 +44,19 @@ export type ItemType =
 
 export type CpuDifficulty = 'easy' | 'normal' | 'hard';
 
+export type QualityMode = 'auto' | 'balanced' | 'light';
+
+export interface CpuAiDirective {
+  id: string;
+  speedScale: number;
+  lookAheadSteps: number;
+  laneBias: number;
+  itemAggression: number;
+  gapJumpConfidence: number;
+  tacticLabel: string;
+}
+
 export interface KeyBindings {
-  jump: string; // e.g. 'ShiftLeft' or 'KeyE' (also supports ShiftRight when ShiftLeft is bound)
   item: string; // e.g. 'Space'
   accelerate: string; // e.g. 'KeyW' (ArrowUp always works as secondary)
   brake: string; // e.g. 'KeyS' (ArrowDown always works as secondary)
@@ -31,6 +67,7 @@ export interface KeyBindings {
 export interface GameSettings {
   bindings: KeyBindings;
   muted: boolean;
+  quality: QualityMode;
 }
 
 export interface KartStats {
@@ -43,14 +80,24 @@ export interface KartStats {
 
 export interface ChassisDef {
   id: ChassisId;
+  edition: 'shiba' | 'senshu';
   name: string;
   subtitle: string;
   stats: KartStats;
-  bodyStyle: 'balanced' | 'formula' | 'buggy' | 'gt';
+  bodyStyle:
+    | 'balanced'
+    | 'formula'
+    | 'buggy'
+    | 'gt'
+    | 'senshu_green'
+    | 'matsudo_wing'
+    | 'senshu_dome'
+    | 'senshu_turbo';
 }
 
 export interface TireDef {
   id: TireId;
+  edition: 'shiba' | 'senshu';
   name: string;
   subtitle: string;
   modifiers: {
@@ -67,6 +114,7 @@ export interface TireDef {
 }
 
 export interface RoomSettings {
+  edition: GameEdition;
   courseId: CourseId;
   laps: number;
   cpuCount: number;
@@ -100,20 +148,22 @@ export interface KartState {
   vx: number;
   vy: number;
   vz: number;
-  heading: number; // radians, 0 = +Z or -Z? Let's define: forward = (sin(heading), 0, cos(heading))
+  heading: number; // forward = (sin(heading), 0, cos(heading))
   speed: number;   // signed forward scalar speed
   steerAngle: number;
   grounded: boolean;
 
   // Effects
-  boostTimer: number;   // Dash mushroom boost
-  slowTimer: number;    // Kneaded eraser slow
-  spinTimer: number;    // Pencil / Eraser / Ruler spin-out
-  invulnTimer: number;  // Brief post-spin grace
-  shieldTimer: number;  // Chalkboard eraser shield (blocks 1 hit)
-  starTimer: number;    // Golden compass (invincible + super speed + knockback)
-  pitRespawnTimer: number; // Falling into a jump gap rescue timer
-  jumpSquash: number;   // Visual squash-stretch timer
+  boostTimer: number;       // Dash mushroom / ramp / slipstream boost
+  slowTimer: number;        // Kneaded eraser slow
+  spinTimer: number;        // Pencil / Eraser / Ruler spin-out
+  invulnTimer: number;      // Brief post-spin grace
+  shieldTimer: number;      // Chalkboard eraser shield (blocks 1 hit)
+  starTimer: number;        // Golden compass (invincible + super speed + knockback)
+  pitRespawnTimer: number;  // Falling into a jump gap rescue timer
+  jumpSquash: number;       // Visual squash-stretch timer
+  pendingRampBoost: number; // Armed when launching off a jump ramp; triggers boost on landing
+  slipstreamCharge: number; // Seconds spent drafting closely behind a rival ahead
 
   // Item & Race progress
   heldItem: ItemType | null;
@@ -168,7 +218,6 @@ export interface InputState {
   backward: boolean;
   left: boolean;
   right: boolean;
-  jumpJustPressed: boolean;
   itemJustPressed: boolean;
 }
 
@@ -195,6 +244,7 @@ export interface RaceHudState {
   spinActive: boolean;
   shieldActive: boolean;
   starActive: boolean;
+  slipstreamPct: number; // 0..100 drafting charge meter
   elapsedMs: number;
   minimapKarts: Array<{
     id: string;

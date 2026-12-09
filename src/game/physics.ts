@@ -4,10 +4,10 @@ import {
   getNearestTrackInfo,
   getSurfaceAt,
   isNearBuilding,
-  isSampleInGap,
   resolveBuildingCollision,
 } from './tracks';
 import type {
+  CpuAiDirective,
   CpuDifficulty,
   HazardEntity,
   InputState,
@@ -27,14 +27,15 @@ export interface PhysicsEvents {
   pickedItem?: ItemType;
   usedItem?: ItemType;
   hitObstacle?: boolean;
+  rampLandBoost?: boolean;
   finished?: boolean;
 }
 
 const GRAVITY = 26;
 const KART_RADIUS = 1.15;
-const CAMPUS_BOUND = 340;
 // Strict global speed cap so speed can never climb endlessly (~163 km/h max)
 export const ABSOLUTE_MAX_SPEED = 48;
+export const SLIPSTREAM_CHARGE_SECONDS = 2.1;
 
 export function createInitialKartState(params: {
   id: string;
@@ -80,6 +81,8 @@ export function createInitialKartState(params: {
       starTimer: 0,
       pitRespawnTimer: 0,
       jumpSquash: 0,
+      pendingRampBoost: 0,
+      slipstreamCharge: 0,
       heldItem: null,
       lap: 1,
       waypointIdx: nearest.idx,
@@ -186,29 +189,22 @@ export function stepKartPhysics(
     kart.heading += steerInput * stats.handling * speedFactor * reverseFlip * airFactor * dt;
   }
 
-  // Jump & Ramp Launch (vy = 11.4 clears 7.6m jump gaps cleanly)
-  if (input.jumpJustPressed && kart.grounded && !isSpinning) {
-    kart.vy = 11.4;
-    kart.grounded = false;
-    kart.jumpSquash = 0.22;
-    events.jumped = true;
-  }
-
-  // Ramp auto-launch when near the lip of a jump ramp
-  if (surface.ramp && kart.grounded && kart.speed > 10) {
+  // Automatic Ramp Launch & Post-Landing Turbo (manual jump button removed)
+  if (surface.ramp && !isSpinning && kart.grounded && kart.speed > 10) {
     const r = surface.ramp;
     const dx = kart.x - r.x;
     const dz = kart.z - r.z;
     const cos = Math.cos(r.rotY);
     const sin = Math.sin(r.rotY);
     const lz = dx * sin + dz * cos;
-    if (lz > r.length * 0.28) {
+    if (lz >= r.length * 0.22) {
       kart.vy = Math.max(kart.vy, r.launchVy);
-      kart.speed = Math.min(ABSOLUTE_MAX_SPEED, Math.max(kart.speed, stats.maxSpeed + r.boostSpeed));
-      kart.boostTimer = Math.max(kart.boostTimer, 0.75);
       kart.grounded = false;
+      kart.jumpSquash = 0.26;
+      if (kart.speed >= 13) {
+        kart.pendingRampBoost = 0.95;
+      }
       events.jumped = true;
-      events.boosted = true;
     }
   }
 
@@ -228,28 +224,45 @@ export function stepKartPhysics(
   const newSurface = getSurfaceAt(course, kart.x, kart.z);
   const floorY = newSurface.groundY;
 
+  if (isSpinning) {
+    kart.pendingRampBoost = 0;
+  }
+
   if ((newSurface.inGap && kart.y < -0.78) || (!newSurface.inGap && kart.y < -0.45)) {
-    // Fell into a jump gap pit -> rescue right before the pit!
+    // Fell into a jump gap pit -> rescue right before the pre-pit ramp!
     const n = course.samples.length;
     const gap = newSurface.inGap ?? getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
     const baseIdx = 'startIdx' in gap ? gap.startIdx : gap.idx;
-    const rescueIdx = (baseIdx - 5 + n) % n;
+    const rescueIdx = (baseIdx - 12 + n) % n;
     const rescueSample = course.samples[rescueIdx];
     kart.x = rescueSample.x;
     kart.z = rescueSample.z;
     kart.y = 1.4;
     kart.vy = 0;
-    kart.speed = 6;
+    kart.speed = 10;
     kart.heading = Math.atan2(rescueSample.tx, rescueSample.tz);
     kart.grounded = false;
+    kart.pendingRampBoost = 0;
+    kart.slipstreamCharge = 0;
     kart.invulnTimer = 1.8;
     kart.pitRespawnTimer = 1.1;
     events.fellInPit = true;
   } else if (kart.y <= floorY) {
     kart.y = floorY;
-    if (!wasGrounded && kart.vy < -4) {
-      kart.jumpSquash = 0.18;
-      events.landed = true;
+    if (!wasGrounded) {
+      if (kart.pendingRampBoost > 0 && !newSurface.inGap) {
+        // Mario-Kart style post-landing acceleration boost from jump ramps!
+        kart.boostTimer = Math.max(kart.boostTimer, kart.pendingRampBoost);
+        kart.speed = Math.min(ABSOLUTE_MAX_SPEED, Math.max(kart.speed, stats.maxSpeed + 11));
+        kart.pendingRampBoost = 0;
+        kart.jumpSquash = 0.26;
+        events.boosted = true;
+        events.rampLandBoost = true;
+        events.landed = true;
+      } else if (kart.vy < -4) {
+        kart.jumpSquash = 0.18;
+        events.landed = true;
+      }
     }
     kart.vy = 0;
     kart.grounded = true;
@@ -289,17 +302,19 @@ export function stepKartPhysics(
   const offZ = kart.z - s.z;
   const signedLateral = offX * s.nx + offZ * s.nz;
   const maxAllowedLateral = course.roadHalfWidth + 0.55;
-  if (Math.abs(signedLateral) > maxAllowedLateral && Math.abs(signedLateral) < course.roadHalfWidth + 8 && kart.y < 2.5) {
+  if (
+    Math.abs(signedLateral) > maxAllowedLateral &&
+    Math.abs(signedLateral) < course.roadHalfWidth + 8 &&
+    kart.y < 2.5
+  ) {
     const sign = signedLateral >= 0 ? 1 : -1;
     const wallX = s.x + s.nx * sign * (course.roadHalfWidth + 1.25);
     const wallZ = s.z + s.nz * sign * (course.roadHalfWidth + 1.25);
-    // Only apply guardrail if a building isn't already acting as the corridor wall here
     if (!isNearBuilding(course.id, wallX, wallZ, 2.5)) {
       const excess = Math.abs(signedLateral) - maxAllowedLateral;
       kart.x -= s.nx * sign * excess;
       kart.z -= s.nz * sign * excess;
       kart.speed *= 0.88;
-      // Gently align heading along track direction when scraping guardrail
       const trackHeading = Math.atan2(s.tx, s.tz);
       let diff = trackHeading - kart.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -308,19 +323,23 @@ export function stepKartPhysics(
     }
   }
 
-  // Outer campus bounds
-  if (kart.x > CAMPUS_BOUND) {
-    kart.x = CAMPUS_BOUND;
+  // Outer world bounds (expanded for 専松＆芝柏超レース)
+  const minX = -340;
+  const maxX = course.id === 'ultra_grand' ? 850 : 340;
+  const minZ = -340;
+  const maxZ = 340;
+  if (kart.x > maxX) {
+    kart.x = maxX;
     kart.speed *= 0.7;
-  } else if (kart.x < -CAMPUS_BOUND) {
-    kart.x = -CAMPUS_BOUND;
+  } else if (kart.x < minX) {
+    kart.x = minX;
     kart.speed *= 0.7;
   }
-  if (kart.z > CAMPUS_BOUND) {
-    kart.z = CAMPUS_BOUND;
+  if (kart.z > maxZ) {
+    kart.z = maxZ;
     kart.speed *= 0.7;
-  } else if (kart.z < -CAMPUS_BOUND) {
-    kart.z = -CAMPUS_BOUND;
+  } else if (kart.z < minZ) {
+    kart.z = minZ;
     kart.speed *= 0.7;
   }
 
@@ -349,6 +368,75 @@ export function stepKartPhysics(
   }
 
   return { accumulatedSteps, events };
+}
+
+/**
+ * Mario-Kart-style Slipstream (Drafting):
+ * Following closely behind another kart for ~2.1s charges slipstream and triggers a speed burst!
+ */
+export function stepSlipstream(karts: KartState[], dt: number, raceStarted: boolean): string[] {
+  const triggeredIds: string[] = [];
+  if (!raceStarted) return triggeredIds;
+
+  for (const follower of karts) {
+    if (
+      follower.finished ||
+      follower.spinTimer > 0 ||
+      follower.slowTimer > 0 ||
+      follower.pitRespawnTimer > 0 ||
+      follower.speed < 13
+    ) {
+      follower.slipstreamCharge = Math.max(0, follower.slipstreamCharge - dt * 1.8);
+      continue;
+    }
+
+    const fx = Math.sin(follower.heading);
+    const fz = Math.cos(follower.heading);
+    let drafting = false;
+
+    for (const leader of karts) {
+      if (leader.id === follower.id || leader.finished) continue;
+      if (leader.speed < 12) continue;
+
+      const dx = leader.x - follower.x;
+      const dz = leader.z - follower.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 3.0 || dist > 28) continue;
+
+      const ux = dx / dist;
+      const uz = dz / dist;
+      // Leader must be closely ahead along follower's forward sightline
+      const forwardDot = ux * fx + uz * fz;
+      if (forwardDot < 0.86) continue;
+
+      // Lateral offset from follower's centerline
+      const lateral = Math.abs(ux * fz - uz * fx) * dist;
+      if (lateral > 3.4) continue;
+
+      // Both karts moving in roughly the same direction
+      const lfx = Math.sin(leader.heading);
+      const lfz = Math.cos(leader.heading);
+      if (fx * lfx + fz * lfz < 0.75) continue;
+
+      drafting = true;
+      break;
+    }
+
+    if (drafting) {
+      follower.slipstreamCharge += dt;
+      if (follower.slipstreamCharge >= SLIPSTREAM_CHARGE_SECONDS) {
+        follower.slipstreamCharge = 0;
+        const stats = computeKartStats(follower.chassisId, follower.tireId);
+        follower.boostTimer = Math.max(follower.boostTimer, 1.45);
+        follower.speed = Math.min(ABSOLUTE_MAX_SPEED, Math.max(follower.speed, stats.maxSpeed + 11));
+        triggeredIds.push(follower.id);
+      }
+    } else {
+      follower.slipstreamCharge = Math.max(0, follower.slipstreamCharge - dt * 1.4);
+    }
+  }
+
+  return triggeredIds;
 }
 
 export function resolveKartToKartCollisions(karts: KartState[]): void {
@@ -442,7 +530,6 @@ export function rollRandomItem(rank: number, totalRacers: number, rng = Math.ran
     if (r < 0.88) return 'eraser';
     return 'mushroom';
   }
-  // Mid-pack balanced mix of all 7 school items
   if (r < 0.16) return 'nerikeshi';
   if (r < 0.34) return 'mushroom';
   if (r < 0.50) return 'pencil';
@@ -486,7 +573,8 @@ export function useKartItem(
   }
 
   if (item === 'eraser' || item === 'ruler') {
-    const launchSpeed = item === 'ruler' ? Math.max(44, kart.speed + 22) : Math.max(48, kart.speed + 26);
+    const launchSpeed =
+      item === 'ruler' ? Math.max(44, kart.speed + 22) : Math.max(48, kart.speed + 26);
     return {
       used: item,
       spawnedProjectile: {
@@ -505,7 +593,6 @@ export function useKartItem(
     };
   }
 
-  // 練り消し (nerikeshi) or 鉛筆 (pencil): throw or drop
   if (throwForward) {
     const throwSpeed = Math.max(26, kart.speed + 14);
     return {
@@ -566,7 +653,6 @@ export function stepHazardsAndProjectiles(params: {
   }> = [];
   const pickedBoxes: Array<{ kartId: string; boxId: string; item: ItemType }> = [];
 
-  // Step Item Boxes
   for (const box of itemBoxes) {
     if (box.respawnTimer > 0) {
       box.respawnTimer = Math.max(0, box.respawnTimer - dt);
@@ -590,7 +676,6 @@ export function stepHazardsAndProjectiles(params: {
     }
   }
 
-  // Step Hazards (練り消し & 鉛筆)
   for (let i = hazards.length - 1; i >= 0; i--) {
     const h = hazards[i];
     h.ttl -= dt;
@@ -651,7 +736,6 @@ export function stepHazardsAndProjectiles(params: {
     }
   }
 
-  // Step Projectiles (消しゴム & 三角定規)
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
     p.ttl -= dt;
@@ -660,7 +744,6 @@ export function stepHazardsAndProjectiles(params: {
       continue;
     }
 
-    // Gentle homing toward nearest rival ahead for 三角定規 (ruler)
     if (p.type === 'ruler') {
       const pSpeed = Math.hypot(p.vx, p.vz) || 44;
       const dirX = p.vx / pSpeed;
@@ -698,7 +781,6 @@ export function stepHazardsAndProjectiles(params: {
     p.y = Math.max(0, getSurfaceAt(course, p.x, p.z).groundY) + 0.55;
     p.rotationY += (p.type === 'ruler' ? 14 : 8) * dt;
 
-    // Bounce off buildings
     const bCol = resolveBuildingCollision(course.id, p.x, p.z, 0.75);
     if (bCol.hit) {
       if (p.bouncesLeft > 0) {
@@ -758,14 +840,20 @@ export function computeCpuInput(
   course: CourseDefinition,
   difficulty: CpuDifficulty,
   karts: KartState[],
-  cpuIndex: number
+  cpuIndex: number,
+  directive?: CpuAiDirective
 ): { input: InputState; throwForward: boolean } {
   const n = course.samples.length;
-  const lookAheadSteps = difficulty === 'hard' ? 8 : difficulty === 'normal' ? 10 : 12;
+  const defaultLookAhead = difficulty === 'hard' ? 7 : difficulty === 'normal' ? 9 : 13;
+  const lookAheadSteps = Math.max(5, Math.min(14, directive?.lookAheadSteps ?? defaultLookAhead));
   const targetIdx = (kart.waypointIdx + lookAheadSteps) % n;
   const target = course.samples[targetIdx];
 
-  const laneOffset = ((cpuIndex % 3) - 1) * 2.3;
+  const baseLane = ((cpuIndex % 3) - 1) * (difficulty === 'easy' ? 3.1 : 2.1);
+  const laneOffset = Math.max(
+    -course.roadHalfWidth * 0.58,
+    Math.min(course.roadHalfWidth * 0.58, directive?.laneBias ?? baseLane)
+  );
   const tx = target.x + target.nx * laneOffset;
   const tz = target.z + target.nz * laneOffset;
 
@@ -774,60 +862,77 @@ export function computeCpuInput(
   while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
   while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
-  const deadzone = 0.08;
-  const speedScale = difficulty === 'hard' ? 1.0 : difficulty === 'normal' ? 0.92 : 0.82;
-  const shouldThrottle = kart.speed < computeKartStats(kart.chassisId, kart.tireId).maxSpeed * speedScale;
+  // Equal speed conditions for ALL CPU levels (100% same top speed & acceleration as players).
+  const maxAllowed = computeKartStats(kart.chassisId, kart.tireId).maxSpeed;
+  const deadzone = difficulty === 'hard' ? 0.04 : difficulty === 'normal' ? 0.08 : 0.15;
+  const brakeThreshold = difficulty === 'hard' ? 0.92 : difficulty === 'normal' ? 0.76 : 0.56;
+  const cornerTargetRatio = difficulty === 'hard' ? 0.86 : difficulty === 'normal' ? 0.78 : 0.72;
+  const cornerBrake =
+    Math.abs(angleDiff) > brakeThreshold && kart.speed > maxAllowed * cornerTargetRatio;
+  const shouldThrottle = !cornerBrake;
 
-  // Jump over approaching road gaps!
-  let jumpJustPressed = false;
-  if (kart.grounded && kart.speed > 13) {
-    for (let ahead = 2; ahead <= 6; ahead++) {
-      const checkIdx = (kart.waypointIdx + ahead) % n;
-      if (isSampleInGap(course, checkIdx)) {
-        const jumpProb = difficulty === 'hard' ? 0.98 : difficulty === 'normal' ? 0.85 : 0.65;
-        if (Math.random() < jumpProb) {
-          jumpJustPressed = true;
-        }
-        break;
-      }
-    }
-  }
-
-  // Use held item tactically (all 7 items)
   let itemJustPressed = false;
   let throwForward = false;
+  const itemAggression =
+    directive?.itemAggression ?? (difficulty === 'hard' ? 0.95 : difficulty === 'normal' ? 0.7 : 0.32);
+
   if (kart.heldItem) {
     if (kart.heldItem === 'mushroom' || kart.heldItem === 'golden_compass') {
-      if (Math.abs(angleDiff) < 0.35) itemJustPressed = true;
+      if (Math.abs(angleDiff) < 0.35 && Math.random() < itemAggression) {
+        itemJustPressed = true;
+      }
     } else if (kart.heldItem === 'chalk_shield') {
-      itemJustPressed = kart.shieldTimer <= 0;
+      if (kart.shieldTimer <= 0 && Math.random() < itemAggression) {
+        itemJustPressed = true;
+      }
     } else if (kart.heldItem === 'eraser' || kart.heldItem === 'ruler') {
       const fx = Math.sin(kart.heading);
       const fz = Math.cos(kart.heading);
+      const maxRange = difficulty === 'hard' ? 42 : difficulty === 'normal' ? 32 : 24;
+      const aimCos = difficulty === 'hard' ? 0.74 : difficulty === 'normal' ? 0.84 : 0.92;
       for (const other of karts) {
         if (other.id === kart.id || other.finished) continue;
         const dx = other.x - kart.x;
         const dz = other.z - kart.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 32 && (dx * fx + dz * fz) / (dist || 1) > 0.8) {
-          itemJustPressed = true;
-          throwForward = true;
+        if (dist < maxRange && (dx * fx + dz * fz) / (dist || 1) > aimCos) {
+          if (Math.random() < itemAggression) {
+            itemJustPressed = true;
+            throwForward = true;
+          }
           break;
         }
       }
     } else {
-      itemJustPressed = Math.random() < 0.03;
-      throwForward = false;
+      const fx = Math.sin(kart.heading);
+      const fz = Math.cos(kart.heading);
+      let rivalCloseBehind = false;
+      for (const other of karts) {
+        if (other.id === kart.id || other.finished) continue;
+        const dx = other.x - kart.x;
+        const dz = other.z - kart.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 18 && (dx * fx + dz * fz) / (dist || 1) < -0.5) {
+          rivalCloseBehind = true;
+          break;
+        }
+      }
+      if (rivalCloseBehind && Math.random() < itemAggression * 0.45) {
+        itemJustPressed = true;
+        throwForward = false;
+      } else if (Math.random() < 0.025 * itemAggression) {
+        itemJustPressed = true;
+        throwForward = false;
+      }
     }
   }
 
   return {
     input: {
       forward: shouldThrottle,
-      backward: false,
+      backward: cornerBrake,
       left: angleDiff > deadzone,
       right: angleDiff < -deadzone,
-      jumpJustPressed,
       itemJustPressed,
     },
     throwForward,

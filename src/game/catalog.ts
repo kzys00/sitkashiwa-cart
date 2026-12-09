@@ -1,6 +1,8 @@
 import type {
   ChassisDef,
   ChassisId,
+  CourseId,
+  GameEdition,
   GameSettings,
   ItemType,
   KartStats,
@@ -20,9 +22,76 @@ export const PLAYER_COLORS = [
   '#F97316', // Tangerine
 ] as const;
 
+export const EDITION_META: Record<
+  GameEdition,
+  {
+    title: string;
+    subtitle: string;
+    description: string;
+    defaultPlayerName: string;
+    defaultCourseId: CourseId;
+    courseIds: CourseId[];
+    gradientFrom: string;
+    gradientTo: string;
+    stripeA: string;
+    stripeB: string;
+    nextHint: string;
+  }
+> = {
+  shiba: {
+    title: '芝柏レースパーティ',
+    subtitle: 'SHIBAURA KASHIWA CAMPUS KART GP',
+    description:
+      '芝柏キャンパスを駆け抜ける3D対戦カートレース。ガレージで骨格とタイヤを組んで勝利をつかもう。',
+    defaultPlayerName: '芝柏レーサー',
+    defaultCourseId: 'outer',
+    courseIds: ['outer', 'inner', 'cross'],
+    gradientFrom: '#F59E0B',
+    gradientTo: '#EF4444',
+    stripeA: '#F59E0B',
+    stripeB: '#EF4444',
+    nextHint: 'ロゴをクリック → 専松レースパーティーへ',
+  },
+  senshu: {
+    title: '専松レースパーティー',
+    subtitle: 'SENSHU MATSUDO CAMPUS KART GP',
+    description:
+      '専松キャンパスの緑の人工芝グラウンド・赤トラック・円形ドーム・校舎間を爆走する特別エディション！',
+    defaultPlayerName: '専松レーサー',
+    defaultCourseId: 'senshu_oval',
+    courseIds: ['senshu_oval', 'senshu_campus', 'senshu_cross'],
+    gradientFrom: '#10B981',
+    gradientTo: '#FACC15',
+    stripeA: '#10B981',
+    stripeB: '#FACC15',
+    nextHint: 'ロゴをクリック → 専松＆芝柏超レースへ',
+  },
+  ultra: {
+    title: '専松＆芝柏超レース',
+    subtitle: 'SENSHU × SHIBAURA ULTRA GRAND PRIX',
+    description:
+      '芝柏特別コースから外周カーブを越えて専松へ！両校の全マシン＆全タイヤで挑む超ロング横断レース！',
+    defaultPlayerName: '超レーサー',
+    defaultCourseId: 'ultra_grand',
+    courseIds: ['ultra_grand'],
+    gradientFrom: '#38BDF8',
+    gradientTo: '#10B981',
+    stripeA: '#F59E0B',
+    stripeB: '#10B981',
+    nextHint: 'ロゴをクリック → 芝柏レースパーティへ戻る',
+  },
+};
+
+export function cycleGameEdition(current: GameEdition): GameEdition {
+  if (current === 'shiba') return 'senshu';
+  if (current === 'senshu') return 'ultra';
+  return 'shiba';
+}
+
 export const CHASSIS_CATALOG: Record<ChassisId, ChassisDef> = {
   standard: {
     id: 'standard',
+    edition: 'shiba',
     name: '芝柏スタンダード',
     subtitle: 'バランス重視の万能フレーム',
     bodyStyle: 'balanced',
@@ -36,6 +105,7 @@ export const CHASSIS_CATALOG: Record<ChassisId, ChassisDef> = {
   },
   speedster: {
     id: 'speedster',
+    edition: 'shiba',
     name: 'カシワ・アロー',
     subtitle: '直線スピード特化のフォーミュラ骨格',
     bodyStyle: 'formula',
@@ -49,6 +119,7 @@ export const CHASSIS_CATALOG: Record<ChassisId, ChassisDef> = {
   },
   buggy: {
     id: 'buggy',
+    edition: 'shiba',
     name: 'グラウンドバギー',
     subtitle: '高い加速と芝生・砂地での安定感',
     bodyStyle: 'buggy',
@@ -62,6 +133,7 @@ export const CHASSIS_CATALOG: Record<ChassisId, ChassisDef> = {
   },
   gt: {
     id: 'gt',
+    edition: 'shiba',
     name: 'シバウラGT',
     subtitle: '重厚なボディと伸びのある最高速',
     bodyStyle: 'gt',
@@ -73,11 +145,68 @@ export const CHASSIS_CATALOG: Record<ChassisId, ChassisDef> = {
       offroadGrip: 0.62,
     },
   },
+  senshu_green: {
+    id: 'senshu_green',
+    edition: 'senshu',
+    name: '専松グリーンEX',
+    subtitle: '専松芝グラウンド由来の俊敏スポーツフレーム',
+    bodyStyle: 'senshu_green',
+    stats: {
+      maxSpeed: 32,
+      accel: 23.5,
+      handling: 2.75,
+      weight: 3.0,
+      offroadGrip: 0.72,
+    },
+  },
+  matsudo_wing: {
+    id: 'matsudo_wing',
+    edition: 'senshu',
+    name: 'マツド・ウイング',
+    subtitle: '二段ウイングで高速コーナーを鋭く曲がる',
+    bodyStyle: 'matsudo_wing',
+    stats: {
+      maxSpeed: 34.5,
+      accel: 19.5,
+      handling: 2.8,
+      weight: 2.6,
+      offroadGrip: 0.58,
+    },
+  },
+  senshu_dome: {
+    id: 'senshu_dome',
+    edition: 'senshu',
+    name: 'ドームプロト',
+    subtitle: '7号館ドーム風の流線形キャノピーマシン',
+    bodyStyle: 'senshu_dome',
+    stats: {
+      maxSpeed: 33.5,
+      accel: 21.5,
+      handling: 2.6,
+      weight: 3.8,
+      offroadGrip: 0.66,
+    },
+  },
+  senshu_turbo: {
+    id: 'senshu_turbo',
+    edition: 'senshu',
+    name: 'センマツ・ターボ',
+    subtitle: 'ツインインテーク搭載の高加速ドラッグレーサー',
+    bodyStyle: 'senshu_turbo',
+    stats: {
+      maxSpeed: 33,
+      accel: 25.5,
+      handling: 2.5,
+      weight: 4.1,
+      offroadGrip: 0.68,
+    },
+  },
 };
 
 export const TIRE_CATALOG: Record<TireId, TireDef> = {
   normal: {
     id: 'normal',
+    edition: 'shiba',
     name: 'ノーマルタイヤ',
     subtitle: '舗装路も中庭も安定して走れる標準タイヤ',
     modifiers: {
@@ -94,6 +223,7 @@ export const TIRE_CATALOG: Record<TireId, TireDef> = {
   },
   slick: {
     id: 'slick',
+    edition: 'shiba',
     name: 'スリックタイヤ',
     subtitle: '黒いアスファルト道路で最高速が伸びる',
     modifiers: {
@@ -110,6 +240,7 @@ export const TIRE_CATALOG: Record<TireId, TireDef> = {
   },
   offroad: {
     id: 'offroad',
+    edition: 'shiba',
     name: 'ブロックタイヤ',
     subtitle: '第1・第3グラウンドや芝生でも減速しにくい',
     modifiers: {
@@ -126,6 +257,7 @@ export const TIRE_CATALOG: Record<TireId, TireDef> = {
   },
   roller: {
     id: 'roller',
+    edition: 'shiba',
     name: '小径ローラー',
     subtitle: 'クイックなハンドリングと鋭い加速を実現',
     modifiers: {
@@ -140,7 +272,93 @@ export const TIRE_CATALOG: Record<TireId, TireDef> = {
     treadColor: '#334155',
     rimColor: '#38BDF8',
   },
+  turf_grip: {
+    id: 'turf_grip',
+    edition: 'senshu',
+    name: '人工芝グリップ',
+    subtitle: '11号グラウンドの人工芝も高速で駆け抜ける専用パターン',
+    modifiers: {
+      maxSpeed: -0.4,
+      accel: 1.8,
+      handling: 0.22,
+      weight: 0.2,
+      offroadGrip: 0.2,
+    },
+    radius: 0.46,
+    width: 0.4,
+    treadColor: '#14532D',
+    rimColor: '#86EFAC',
+  },
+  track_slick: {
+    id: 'track_slick',
+    edition: 'senshu',
+    name: 'オーバルトラック',
+    subtitle: '赤トラック周回向けの超低転がりハイスピードタイヤ',
+    modifiers: {
+      maxSpeed: 3.1,
+      accel: -1.2,
+      handling: 0.05,
+      weight: -0.1,
+      offroadGrip: -0.1,
+    },
+    radius: 0.41,
+    width: 0.44,
+    treadColor: '#7F1D1D',
+    rimColor: '#FDE047',
+  },
+  matsudo_heavy: {
+    id: 'matsudo_heavy',
+    edition: 'senshu',
+    name: 'マツド・ワイド',
+    subtitle: '当たり負けしない極太トレッドでコーナーも安定',
+    modifiers: {
+      maxSpeed: 1.0,
+      accel: 0.4,
+      handling: -0.05,
+      weight: 0.9,
+      offroadGrip: 0.1,
+    },
+    radius: 0.48,
+    width: 0.48,
+    treadColor: '#1E293B',
+    rimColor: '#FBBF24',
+  },
+  wing_aero: {
+    id: 'wing_aero',
+    edition: 'senshu',
+    name: 'ウイングエアロ',
+    subtitle: '軽量フィン付きホイールで鋭い旋回とダッシュ力を両立',
+    modifiers: {
+      maxSpeed: 0.6,
+      accel: 2.5,
+      handling: 0.35,
+      weight: -0.4,
+      offroadGrip: 0.02,
+    },
+    radius: 0.37,
+    width: 0.34,
+    treadColor: '#0F172A',
+    rimColor: '#10B981',
+  },
 };
+
+export function getAvailableChassisIds(edition: GameEdition): ChassisId[] {
+  const all = Object.keys(CHASSIS_CATALOG) as ChassisId[];
+  if (edition === 'ultra') return all;
+  return all.filter((id) => CHASSIS_CATALOG[id].edition === edition);
+}
+
+export function getAvailableTireIds(edition: GameEdition): TireId[] {
+  const all = Object.keys(TIRE_CATALOG) as TireId[];
+  if (edition === 'ultra') return all;
+  return all.filter((id) => TIRE_CATALOG[id].edition === edition);
+}
+
+export function getEditionFromCourseId(courseId: CourseId): GameEdition {
+  if (courseId === 'ultra_grand') return 'ultra';
+  if (courseId.startsWith('senshu_')) return 'senshu';
+  return 'shiba';
+}
 
 export const ITEM_METADATA: Record<
   ItemType,
@@ -184,8 +402,8 @@ export const ITEM_METADATA: Record<
 };
 
 export function computeKartStats(chassisId: ChassisId, tireId: TireId): KartStats {
-  const c = CHASSIS_CATALOG[chassisId].stats;
-  const t = TIRE_CATALOG[tireId].modifiers;
+  const c = (CHASSIS_CATALOG[chassisId] ?? CHASSIS_CATALOG.standard).stats;
+  const t = (TIRE_CATALOG[tireId] ?? TIRE_CATALOG.normal).modifiers;
   return {
     maxSpeed: Math.max(24, Math.min(40, c.maxSpeed + t.maxSpeed)),
     accel: Math.max(14, Math.min(32, c.accel + t.accel)),
@@ -196,7 +414,6 @@ export function computeKartStats(chassisId: ChassisId, tireId: TireId): KartStat
 }
 
 export const DEFAULT_KEY_BINDINGS: KeyBindings = {
-  jump: 'ShiftLeft',
   item: 'Space',
   accelerate: 'KeyW',
   brake: 'KeyS',
@@ -204,24 +421,33 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   right: 'KeyD',
 };
 
-const SETTINGS_STORAGE_KEY = 'shiba_race_party_settings_v1';
+const SETTINGS_STORAGE_KEY = 'shiba_race_party_settings_v2';
 
 export function loadSettings(): GameSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { bindings: { ...DEFAULT_KEY_BINDINGS }, muted: false };
+      return { bindings: { ...DEFAULT_KEY_BINDINGS }, muted: false, quality: 'auto' };
     }
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    const quality =
+      parsed.quality === 'light' || parsed.quality === 'balanced' || parsed.quality === 'auto'
+        ? parsed.quality
+        : 'auto';
+    const b: Partial<GameSettings['bindings']> = parsed.bindings ?? {};
     return {
       bindings: {
-        ...DEFAULT_KEY_BINDINGS,
-        ...(parsed.bindings ?? {}),
+        item: b.item || DEFAULT_KEY_BINDINGS.item,
+        accelerate: b.accelerate || DEFAULT_KEY_BINDINGS.accelerate,
+        brake: b.brake || DEFAULT_KEY_BINDINGS.brake,
+        left: b.left || DEFAULT_KEY_BINDINGS.left,
+        right: b.right || DEFAULT_KEY_BINDINGS.right,
       },
       muted: Boolean(parsed.muted),
+      quality,
     };
   } catch {
-    return { bindings: { ...DEFAULT_KEY_BINDINGS }, muted: false };
+    return { bindings: { ...DEFAULT_KEY_BINDINGS }, muted: false, quality: 'auto' };
   }
 }
 
@@ -249,5 +475,15 @@ export const CPU_NAMES = [
   'テニス部エース',
   '図書委員長',
   '吹奏楽部長',
+  '生徒会長',
+];
+
+export const SENSHU_CPU_NAMES = [
+  '専松エース',
+  '松戸スライダー',
+  'ドーム研究員',
+  '陸上400m主将',
+  'グリーンストライカー',
+  '弓道マスター',
   '生徒会長',
 ];

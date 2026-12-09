@@ -1,4 +1,4 @@
-import { CAMPUS_BUILDINGS } from './campus';
+import { getCampusDataForCourse, ULTRA_SENSHU_OFFSET } from './campus';
 import type { CourseId } from './types';
 
 export interface Vec2 {
@@ -137,19 +137,23 @@ function sampleAtFraction(
   };
 }
 
-function buildGapAtFraction(
+/**
+ * Builds a jump-over pit gap AND an automatically aligned full-width jump ramp
+ * directly before the pit entry lip so players/CPUs launch over without a jump button!
+ */
+function buildGapWithPreRamp(
   id: string,
   samples: TrackSample[],
   roadHalfWidth: number,
   frac: number,
-  gapLength = 8.2
-): TrackGap {
+  gapLength = 8.4
+): { gap: TrackGap; ramp: JumpRamp } {
   const center = sampleAtFraction(samples, frac, 0);
   const n = samples.length;
-  // Estimate sample span covering gapLength
+
   let span = 1;
   let accum = 0;
-  while (accum < gapLength * 0.5 && span < 12) {
+  while (accum < gapLength * 0.5 && span < 14) {
     const a = samples[(center.idx + span - 1) % n];
     const b = samples[(center.idx + span) % n];
     accum += Math.hypot(b.x - a.x, b.z - a.z);
@@ -158,7 +162,7 @@ function buildGapAtFraction(
   const startIdx = (center.idx - span + n) % n;
   const endIdx = (center.idx + span) % n;
 
-  return {
+  const gap: TrackGap = {
     id,
     startIdx,
     endIdx,
@@ -168,232 +172,455 @@ function buildGapAtFraction(
     width: roadHalfWidth * 2,
     length: gapLength,
   };
+
+  // Walk backwards along spline to place the ramp directly ahead of the pit entry lip
+  const rampLength = 9.0;
+  const targetBackDist = gapLength * 0.5 + rampLength * 0.5 + 0.4;
+  let backIdx = center.idx;
+  let backDist = 0;
+  const centerSample = samples[center.idx];
+  let rx = center.x;
+  let rz = center.z;
+  let rtx = centerSample.tx;
+  let rtz = centerSample.tz;
+
+  for (let steps = 0; steps < 28; steps++) {
+    const prevIdx = (backIdx - 1 + n) % n;
+    const a = samples[backIdx];
+    const b = samples[prevIdx];
+    const segLen = Math.hypot(a.x - b.x, a.z - b.z) || 0.001;
+    if (backDist + segLen >= targetBackDist) {
+      const t = Math.max(0, Math.min(1, (targetBackDist - backDist) / segLen));
+      rx = a.x + (b.x - a.x) * t;
+      rz = a.z + (b.z - a.z) * t;
+      rtx = a.tx + (b.tx - a.tx) * t;
+      rtz = a.tz + (b.tz - a.tz) * t;
+      break;
+    }
+    backDist += segLen;
+    backIdx = prevIdx;
+  }
+
+  const ramp: JumpRamp = {
+    id: `${id}_ramp`,
+    x: rx,
+    z: rz,
+    rotY: Math.atan2(rtx, rtz),
+    width: Math.max(8.5, roadHalfWidth * 1.45),
+    length: rampLength,
+    height: 1.75,
+    boostSpeed: 9.5,
+    launchVy: 12.2,
+  };
+
+  return { gap, ramp };
 }
 
-// コース1: 芝柏グランド外周GP (Large sweeping perimeter circuit)
+// ===========================================================================
+// 芝柏コース (Courses 1-3)
+// ===========================================================================
 const OUTER_CONTROL_POINTS: Vec2[] = [
-  { x: -102, z: 132 }, // Start / Finish straight (South of ホール棟)
-  { x: 0, z: 134 },
-  { x: 104, z: 132 },
-  { x: 176, z: 108 }, // Curve past 弓道場
-  { x: 196, z: 24 },  // East Perimeter Straight
-  { x: 196, z: -78 }, // Past プール
-  { x: 188, z: -176 }, // Past テニスコート
-  { x: 146, z: -244 }, // NE Hairpin behind 大体育館
-  { x: 54, z: -264 },  // North Backstretch behind 第1グラウンド
+  { x: -102, z: 132 },
+  { x: 4, z: 132 },
+  { x: 108, z: 130 },
+  { x: 184, z: 102 },
+  { x: 198, z: 22 },
+  { x: 198, z: -76 },
+  { x: 198, z: -168 },
+  { x: 148, z: -238 },
+  { x: 54, z: -264 },
   { x: -56, z: -262 },
-  { x: -156, z: -242 }, // NW corner near 増尾城址公園
+  { x: -158, z: -242 },
   { x: -202, z: -178 },
-  { x: -206, z: -84 }, // Along 第1グラウンド赤トラック & クラブ棟
-  { x: -206, z: 12 },  // Past 図書館
-  { x: -198, z: 98 },  // Past 正門 & バス停
-  { x: -156, z: 130 }, // Sweeping parking curve back to finish
+  { x: -208, z: -84 },
+  { x: -210, z: 12 },
+  { x: -202, z: 102 },
+  { x: -158, z: 132 },
 ];
 
-// コース2: 校舎回廊・大体育館突破コース (Building canyon walls + drive through 大体育館)
 const INNER_CONTROL_POINTS: Vec2[] = [
-  { x: -94, z: 120 }, // Start / Finish straight
-  { x: 2, z: 122 },
-  { x: 96, z: 122 },
-  { x: 168, z: 92 },  // Past 弓道場
-  { x: 186, z: 18 },  // East curve past 小体育館
-  { x: 178, z: -56 }, // Outside プール
-  { x: 146, z: -90 },
-  { x: 118, z: -108 }, // Align with 大体育館 SE entrance
-  { x: 88, z: -138 },  // Blast straight THROUGH 大体育館 basketball floor!
-  { x: 54, z: -172 },  // Exit 大体育館 NW door
-  { x: -18, z: -188 }, // Along 第1グラウンド south edge
-  { x: -98, z: -166 },
-  { x: -124, z: -116 }, // Between クラブ棟 & カフェテリア
-  { x: -86, z: -64 },   // 中庭西
-  { x: -40, z: -42 },   // 中庭センター
-  { x: 8, z: -42 },     // Between 交流館 & 中央棟
-  { x: 26, z: -10 },    // Between 中央棟 & 高校棟!
-  { x: 22, z: 42 },     // Corner into 中央棟・ホール棟 canyon
-  { x: -46, z: 42 },    // Straight between 中央棟 and ホール棟!
-  { x: -108, z: 46 },   // Between 図書館・ホール棟
-  { x: -112, z: 98 },   // Turn back onto start straight
+  { x: -94, z: 118 },
+  { x: 6, z: 118 },
+  { x: 100, z: 118 },
+  { x: 174, z: 86 },
+  { x: 184, z: 14 },
+  { x: 178, z: -56 },
+  { x: 140, z: -84 },
+  { x: 106, z: -92 },
+  { x: 74, z: -124 },
+  { x: 42, z: -156 },
+  { x: -22, z: -182 },
+  { x: -98, z: -162 },
+  { x: -118, z: -108 },
+  { x: -82, z: -56 },
+  { x: -34, z: -34 },
+  { x: 8, z: -32 },
+  { x: 26, z: -6 },
+  { x: 26, z: 42 },
+  { x: -48, z: 44 },
+  { x: -112, z: 46 },
+  { x: -116, z: 96 },
 ];
 
-// コース3: 第1・第3グラウンド縦断スペシャル (Deep 第3グラウンド + プール横 + 第1グラウンド縦断)
 const CROSS_CONTROL_POINTS: Vec2[] = [
-  { x: -130, z: 68 },  // Start / Finish near 正門・前庭
-  { x: -134, z: 152 }, // Down curved parking road
-  { x: -128, z: 238 }, // Deep into 第3グラウンド!
-  { x: -48, z: 268 },  // 第3グラウンド south curve
-  { x: 32, z: 238 },   // 第3グラウンド east exit
-  { x: 42, z: 162 },   // Across 第2グラウンド
-  { x: 96, z: 122 },   // South of 弓道場
-  { x: 162, z: 98 },   // Wide curve east of 弓道場
-  { x: 168, z: 32 },   // East of 小体育館
-  { x: 109, z: -12 },   // Thread cleanly between 高校棟 & プール!
+  { x: -130, z: 68 },
+  { x: -134, z: 156 },
+  { x: -114, z: 248 },
+  { x: -28, z: 286 },
+  { x: 54, z: 242 },
+  { x: 66, z: 168 },
+  { x: 112, z: 126 },
+  { x: 168, z: 102 },
+  { x: 172, z: 36 },
+  { x: 109, z: -8 },
   { x: 107, z: -48 },
-  { x: 64, z: -96 },   // Between 大体育館 & 交流館
-  { x: 14, z: -158 },  // Enter 第1グラウンド!
-  { x: -56, z: -206 }, // 第1グラウンド center-north
-  { x: -118, z: -178 }, // 第1グラウンド red track!
-  { x: -124, z: -96 }, // Between クラブ棟 & カフェテリア
-  { x: -108, z: -24 }, // Between 図書館 & 中央棟!
-  { x: -118, z: 26 },  // Back past 正門 to Start straight
+  { x: 60, z: -84 },
+  { x: 14, z: -146 },
+  { x: -54, z: -202 },
+  { x: -118, z: -174 },
+  { x: -124, z: -92 },
+  { x: -112, z: -22 },
+  { x: -120, z: 26 },
 ];
 
-function createOuterCourse(): CourseDefinition {
-  const roadHalfWidth = 9.5;
-  const { samples, totalLength } = buildClosedSplineSamples(OUTER_CONTROL_POINTS, 18);
+// ===========================================================================
+// 専松コース (Senshu Matsudo Courses 1-3)
+// ===========================================================================
+// 専松1: 400mトラック＆グリーン芝外周GP
+const SENSHU_OVAL_POINTS: Vec2[] = [
+  { x: -48, z: 156 },  // Start / Finish along South entrance road
+  { x: 48, z: 174 },
+  { x: 148, z: 146 },  // Past 正門 & 部室棟
+  { x: 228, z: 72 },   // East of 1号館・8号館
+  { x: 238, z: -24 },  // Behind 6号館・8号館
+  { x: 218, z: -138 }, // Behind 4号館
+  { x: 128, z: -186 }, // North of 3号館・4号館
+  { x: 16, z: -194 },  // Behind 9号館 総合体育館
+  { x: -96, z: -168 }, // Behind 10号館 小体育館
+  { x: -186, z: -122 }, // Outside 12号テニスコート
+  { x: -196, z: -24 }, // Along West rim of 11号グリーン芝・400mトラック
+  { x: -168, z: 82 },
+  { x: -118, z: 148 }, // Hairpin back to Start straight
+];
 
-  const rampA = sampleAtFraction(samples, 0.08, 0);
-  const rampB = sampleAtFraction(samples, 0.48, -2.5);
-  const rampC = sampleAtFraction(samples, 0.78, 2.5);
+// 専松2: 校舎回廊・9号総合体育館突破コース
+const SENSHU_CAMPUS_POINTS: Vec2[] = [
+  { x: 12, z: 110 },   // Start / Finish in front of 1号館 & 11号トラック
+  { x: 104, z: 96 },   // Past 1号館南
+  { x: 164, z: 50 },   // Between 1号館東 & 8号館
+  { x: 158, z: -4 },   // Past 6号館赤屋根館 & 7号館ドーム
+  { x: 150, z: -64 },  // Between 3号館 & 4号館
+  { x: 100, z: -128 }, // North of 5号館
+  { x: 24, z: -178 },  // Curve into 9号館 総合体育館 北扉
+  { x: 8, z: -114 },   // Blast straight THROUGH 9号館 総合体育館! (local Z: sin(0.42), cos(0.42))
+  { x: -20, z: -178 }, // Wait: let's make sure the 3 points align with 9号館 center (-6, -146)!
+  { x: -72, z: -158 }, // Behind 10号館
+  { x: -102, z: -96 }, // Between 10号館 & 12号テニスコート
+  { x: -64, z: -38 },  // Along 2号館 & 11号トラック東縁
+  { x: 46, z: -24 },   // Central Courtyard between 2号館 & 7号館ドーム!
+  { x: 96, z: 12 },    // Loop around 7号館ドーム
+  { x: 48, z: 14 },    // Between 1号館 & 2号館
+  { x: -8, z: 68 },    // Exit front courtyard back to Start straight!
+];
 
-  // Two thrilling jump gaps (one preceded by ramp/speed, one clean timing jump!)
-  const gap1 = buildGapAtFraction('ogap1', samples, roadHalfWidth, 0.24, 8.6);
-  const gap2 = buildGapAtFraction('ogap2', samples, roadHalfWidth, 0.62, 8.6);
+// Fix 9号館 pass-through alignment: entry (-20, -177) -> center (-6, -146) -> exit (+8, -115) -> loop around 5号館
+const SENSHU_CAMPUS_ALIGNED_POINTS: Vec2[] = [
+  { x: 10, z: 112 },   // Start / Finish along 11号トラック東縁
+  { x: 74, z: 90 },    // Front of 1号館 (north of 正門)
+  { x: 122, z: 88 },   // Clear corridor between 1号館東 & 正門
+  { x: 194, z: 96 },   // Wide curve south-east of 1号館東
+  { x: 234, z: 26 },   // Outside 8号館!
+  { x: 242, z: -64 },  // Wide curve behind 6号館 & 4号館
+  { x: 238, z: -140 }, // Outside north-east corner of 4号館
+  { x: 132, z: -188 }, // North curve behind 4号館 & 5号館
+  { x: 32, z: -196 },  // Approach 9号館 north entrance
+  { x: -20, z: -177 }, // Align 9号館 NW entry door
+  { x: -6, z: -146 },  // Straight THROUGH 9号館 総合体育館 center!
+  { x: 8, z: -115 },   // Exit 9号館 SE door!
+  { x: 24, z: -76 },   // Between 2号館 & 5号館 (under skybridge)
+  { x: 64, z: -44 },   // Central Courtyard by 3号館
+  { x: 94, z: -10 },   // Beside 7号館円形ドーム
+  { x: 36, z: 14 },    // Between 1号館 & 2号館
+  { x: -24, z: 14 },   // Along 2号館 front plaza
+  { x: -58, z: -20 },  // Clear west end of 2号館
+  { x: -94, z: -64 },  // Between 10号館 & 12号テニスコート
+  { x: -124, z: 12 },  // Onto 11号赤トラック西側ストレート
+  { x: -88, z: 98 },   // Curve back onto Start straight!
+];
 
-  const obsA = sampleAtFraction(samples, 0.16, 4.5);
-  const obsB = sampleAtFraction(samples, 0.38, -4.2);
-  const obsC = sampleAtFraction(samples, 0.70, 4.0);
-  const obsD = sampleAtFraction(samples, 0.90, -4.0);
+// 専松3: グリーン芝フィールド＆ドーム縦断スペシャル
+const SENSHU_CROSS_POINTS: Vec2[] = [
+  { x: -58, z: 150 },  // Start / Finish at South Turf Plaza
+  { x: 12, z: 114 },
+  { x: 74, z: 90 },
+  { x: 122, z: 88 },
+  { x: 196, z: 92 },   // Wide curve south-east of 1号館東
+  { x: 234, z: 26 },   // Outside 8号館
+  { x: 242, z: -64 },  // Wide curve behind 6号館
+  { x: 238, z: -140 }, // Outside north-east corner of 4号館
+  { x: 132, z: -188 }, // North straight behind 4号館 & 5号館
+  { x: 32, z: -196 },  // North of 9号館 総合体育館
+  { x: -64, z: -188 }, // North of 10号館
+  { x: -136, z: -132 }, // Outside 12号テニスコート
+  { x: -148, z: -44 }, // Dive straight into 11号グリーン芝サッカー場!
+  { x: -92, z: 26 },   // Center circle of 11号サッカー場!
+  { x: -56, z: 72 },   // Diagonal sprint across 11号芝グラウンド
+  { x: -106, z: 116 }, // South curve of 400m赤トラック
+];
 
-  const itemCoords: Vec2[] = [];
-  for (const frac of [0.12, 0.33, 0.55, 0.74, 0.93]) {
-    for (const lat of [-5.2, 0, 5.2]) {
+// ===========================================================================
+// 超コース (専松＆芝柏超レース — 1コース限定・芝柏特別ルート〜外周曲線〜専松特別ルート〜別路で帰還)
+// ===========================================================================
+const OX = ULTRA_SENSHU_OFFSET.x; // 510
+const ULTRA_GRAND_POINTS: Vec2[] = [
+  // 1. Start inside 芝柏 Special Campus Course
+  { x: -94, z: 118 },
+  { x: -10, z: 118 },
+  { x: -12, z: 44 },   // Up between 中央棟 & ホール棟
+  { x: 26, z: 42 },    // Clear east of 家庭科室 & 中央棟
+  { x: 26, z: -6 },    // Through courtyard corridor west of 高校棟
+  { x: 8, z: -32 },    // Clear between 中央棟 & 交流館
+  { x: -6, z: -96 },   // Between カフェテリア & 交流館
+  { x: 14, z: -154 },  // Sweep onto 第1グラウンド edge north of 大体育館
+  { x: 114, z: -188 }, // Past テニスコート edge
+  { x: 184, z: -94 },  // Exit 芝柏 North-East perimeter!
+  // 2. Winding Scenic Inter-Campus Curved Highway (Northern S-Curves)
+  { x: 255, z: -88 },
+  { x: 332, z: -36 },
+  { x: 396, z: -126 }, // Sweeping S-curve!
+  { x: 452, z: -174 },
+  // 3. Arrive at 専松 & Run Senshu Special Course!
+  { x: OX - 34, z: -206 }, // Align straight with 専松9号館北入口軸
+  { x: OX - 20, z: -177 }, // Align 9号館 NW entry
+  { x: OX - 6, z: -146 },  // Blast straight through 9号館 総合体育館!
+  { x: OX + 8, z: -115 },  // Exit 9号館 SE
+  { x: OX + 24, z: -76 },  // Between 2号館 & 5号館
+  { x: OX + 64, z: -44 },  // Central Courtyard by 3号館
+  { x: OX + 94, z: -10 },  // Beside 7号館円形ドーム!
+  { x: OX + 36, z: 14 },   // Between 1号館 & 2号館
+  { x: OX - 24, z: 14 },   // Along 2号館 front plaza
+  { x: OX - 58, z: -20 },  // Clear west end of 2号館
+  { x: OX - 94, z: -64 },  // Between 10号館 & テニスコート
+  { x: OX - 124, z: 12 },  // Sweep onto 11号グリーン芝サッカー場 & 400m赤トラック!
+  { x: OX - 54, z: 112 },  // Cross 11号トラック南
+  // 4. Return via a DIFFERENT Southern Curved Highway back to 芝柏 Goal!
+  { x: OX - 20, z: 212 },
+  { x: 382, z: 248 },
+  { x: 282, z: 186 },
+  { x: 178, z: 224 },  // Sweeping south-east curve approaching 芝柏 第2グラウンド
+  { x: 64, z: 162 },   // Across 芝柏 第2グラウンド!
+  { x: -162, z: 146 }, // Wide parking curve back onto 芝柏 Start/Finish straight!
+];
+
+function createCourse(params: {
+  id: CourseId;
+  name: string;
+  subtitle: string;
+  roadHalfWidth: number;
+  controlPoints: Vec2[];
+  samplesPerSeg?: number;
+  gapFracs: number[];
+  extraRamps: Array<{ frac: number; lateral?: number; width?: number; length?: number; height?: number }>;
+  obstacleSpecs: Array<{ frac: number; lateral: number; kind: TrackObstacle['kind'] }>;
+  itemFracs: number[];
+  itemSpread?: number;
+}): CourseDefinition {
+  const { samples, totalLength } = buildClosedSplineSamples(
+    params.controlPoints,
+    params.samplesPerSeg ?? 18
+  );
+
+  const gaps: TrackGap[] = [];
+  const ramps: JumpRamp[] = [];
+
+  for (let i = 0; i < params.gapFracs.length; i++) {
+    const { gap, ramp } = buildGapWithPreRamp(
+      `${params.id}_gap${i + 1}`,
+      samples,
+      params.roadHalfWidth,
+      params.gapFracs[i],
+      8.4
+    );
+    gaps.push(gap);
+    ramps.push(ramp);
+  }
+
+  for (let i = 0; i < params.extraRamps.length; i++) {
+    const spec = params.extraRamps[i];
+    const p = sampleAtFraction(samples, spec.frac, spec.lateral ?? 0);
+    ramps.push({
+      id: `${params.id}_er${i + 1}`,
+      x: p.x,
+      z: p.z,
+      rotY: p.rotY,
+      width: spec.width ?? 7.4,
+      length: spec.length ?? 9.2,
+      height: spec.height ?? 1.7,
+      boostSpeed: 9.0,
+      launchVy: 11.4,
+    });
+  }
+
+  const obstacles: TrackObstacle[] = params.obstacleSpecs.map((spec, idx) => {
+    const p = sampleAtFraction(samples, spec.frac, spec.lateral);
+    return {
+      id: `${params.id}_obs${idx + 1}`,
+      kind: spec.kind,
+      x: p.x,
+      z: p.z,
+      rotY: p.rotY,
+      radius: spec.kind === 'bus' ? 2.5 : spec.kind === 'barrier' ? 2.1 : 1.9,
+      height: spec.kind === 'bus' ? 3.4 : spec.kind === 'barrier' ? 1.7 : 1.5,
+    };
+  });
+
+  const spread = params.itemSpread ?? Math.max(4.0, params.roadHalfWidth * 0.54);
+  const itemBoxCoords: Vec2[] = [];
+  for (const frac of params.itemFracs) {
+    for (const lat of [-spread, 0, spread]) {
       const p = sampleAtFraction(samples, frac, lat);
-      itemCoords.push({ x: p.x, z: p.z });
+      itemBoxCoords.push({ x: p.x, z: p.z });
     }
   }
 
   return {
-    id: 'outer',
-    name: 'コース1：芝柏グランド外周GP',
-    subtitle: '広い外周道路とジャンプ穴を駆け抜ける最大級サーキット',
-    roadHalfWidth,
-    controlPoints: OUTER_CONTROL_POINTS,
+    id: params.id,
+    name: params.name,
+    subtitle: params.subtitle,
+    roadHalfWidth: params.roadHalfWidth,
+    controlPoints: params.controlPoints,
     samples,
     totalLength,
-    ramps: [
-      { id: 'r1', x: rampA.x, z: rampA.z, rotY: rampA.rotY, width: 7.5, length: 9.5, height: 1.7, boostSpeed: 9, launchVy: 11.2 },
-      { id: 'r2', x: rampB.x, z: rampB.z, rotY: rampB.rotY, width: 7.0, length: 9.0, height: 1.6, boostSpeed: 8.5, launchVy: 10.8 },
-      { id: 'r3', x: rampC.x, z: rampC.z, rotY: rampC.rotY, width: 7.5, length: 9.5, height: 1.7, boostSpeed: 9, launchVy: 11.2 },
-    ],
-    gaps: [gap1, gap2],
-    obstacles: [
-      { id: 'o1', kind: 'bus', x: obsA.x, z: obsA.z, rotY: obsA.rotY, radius: 2.5, height: 3.4 },
-      { id: 'o2', kind: 'barrier', x: obsB.x, z: obsB.z, rotY: obsB.rotY, radius: 2.1, height: 1.7 },
-      { id: 'o3', kind: 'cone_cluster', x: obsC.x, z: obsC.z, rotY: obsC.rotY, radius: 1.9, height: 1.5 },
-      { id: 'o4', kind: 'bus', x: obsD.x, z: obsD.z, rotY: obsD.rotY, radius: 2.5, height: 3.4 },
-    ],
-    itemBoxCoords: itemCoords,
-  };
-}
-
-function createInnerCourse(): CourseDefinition {
-  const roadHalfWidth = 8.5;
-  const { samples, totalLength } = buildClosedSplineSamples(INNER_CONTROL_POINTS, 18);
-
-  const rampA = sampleAtFraction(samples, 0.06, 0);
-  const rampGym = sampleAtFraction(samples, 0.37, 0); // Inside 大体育館!
-  const rampC = sampleAtFraction(samples, 0.80, 0);  // In canyon between 中央棟 & ホール棟!
-
-  const gap1 = buildGapAtFraction('igap1', samples, roadHalfWidth, 0.50, 8.4);
-  const gap2 = buildGapAtFraction('igap2', samples, roadHalfWidth, 0.90, 8.4);
-
-  const obsA = sampleAtFraction(samples, 0.21, -3.8);
-  const obsB = sampleAtFraction(samples, 0.62, 3.8);
-  const obsC = sampleAtFraction(samples, 0.72, -3.6);
-
-  const itemCoords: Vec2[] = [];
-  for (const frac of [0.13, 0.29, 0.45, 0.67, 0.85]) {
-    for (const lat of [-4.4, 0, 4.4]) {
-      const p = sampleAtFraction(samples, frac, lat);
-      itemCoords.push({ x: p.x, z: p.z });
-    }
-  }
-
-  return {
-    id: 'inner',
-    name: 'コース2：校舎回廊・大体育館突破',
-    subtitle: '建物の間を壁走りしながら大体育館を突き抜けるテクニカルコース',
-    roadHalfWidth,
-    controlPoints: INNER_CONTROL_POINTS,
-    samples,
-    totalLength,
-    ramps: [
-      { id: 'ir1', x: rampA.x, z: rampA.z, rotY: rampA.rotY, width: 7.0, length: 9.0, height: 1.6, boostSpeed: 8.5, launchVy: 10.8 },
-      { id: 'ir_gym', x: rampGym.x, z: rampGym.z, rotY: rampGym.rotY, width: 7.5, length: 9.5, height: 1.8, boostSpeed: 10.0, launchVy: 11.6 },
-      { id: 'ir3', x: rampC.x, z: rampC.z, rotY: rampC.rotY, width: 6.8, length: 8.5, height: 1.6, boostSpeed: 8.5, launchVy: 10.8 },
-    ],
-    gaps: [gap1, gap2],
-    obstacles: [
-      { id: 'io1', kind: 'barrier', x: obsA.x, z: obsA.z, rotY: obsA.rotY, radius: 2.1, height: 1.7 },
-      { id: 'io2', kind: 'bus', x: obsB.x, z: obsB.z, rotY: obsB.rotY, radius: 2.4, height: 3.4 },
-      { id: 'io3', kind: 'cone_cluster', x: obsC.x, z: obsC.z, rotY: obsC.rotY, radius: 1.9, height: 1.5 },
-    ],
-    itemBoxCoords: itemCoords,
-  };
-}
-
-function createCrossCourse(): CourseDefinition {
-  const roadHalfWidth = 9.0;
-  const { samples, totalLength } = buildClosedSplineSamples(CROSS_CONTROL_POINTS, 18);
-
-  const rampA = sampleAtFraction(samples, 0.14, 0); // Into 第3グラウンド
-  const rampB = sampleAtFraction(samples, 0.50, 0); // Between 高校棟 & プール
-  const rampC = sampleAtFraction(samples, 0.74, 0); // Across 第1グラウンド
-
-  const gap1 = buildGapAtFraction('cgap1', samples, roadHalfWidth, 0.25, 8.6);
-  const gap2 = buildGapAtFraction('cgap2', samples, roadHalfWidth, 0.65, 8.6);
-
-  const obsA = sampleAtFraction(samples, 0.35, -4.0);
-  const obsB = sampleAtFraction(samples, 0.58, 4.0);
-  const obsC = sampleAtFraction(samples, 0.88, -3.8);
-
-  const itemCoords: Vec2[] = [];
-  for (const frac of [0.10, 0.30, 0.45, 0.70, 0.92]) {
-    for (const lat of [-4.8, 0, 4.8]) {
-      const p = sampleAtFraction(samples, frac, lat);
-      itemCoords.push({ x: p.x, z: p.z });
-    }
-  }
-
-  return {
-    id: 'cross',
-    name: 'コース3：第1・第3グラウンド縦断',
-    subtitle: '第3グラウンドからプール横・第1グラウンド赤トラックを縦断！',
-    roadHalfWidth,
-    controlPoints: CROSS_CONTROL_POINTS,
-    samples,
-    totalLength,
-    ramps: [
-      { id: 'cr1', x: rampA.x, z: rampA.z, rotY: rampA.rotY, width: 7.2, length: 9.0, height: 1.6, boostSpeed: 8.5, launchVy: 10.8 },
-      { id: 'cr2', x: rampB.x, z: rampB.z, rotY: rampB.rotY, width: 6.8, length: 8.5, height: 1.6, boostSpeed: 9.0, launchVy: 11.2 },
-      { id: 'cr3', x: rampC.x, z: rampC.z, rotY: rampC.rotY, width: 7.5, length: 9.5, height: 1.7, boostSpeed: 9.5, launchVy: 11.4 },
-    ],
-    gaps: [gap1, gap2],
-    obstacles: [
-      { id: 'co1', kind: 'bus', x: obsA.x, z: obsA.z, rotY: obsA.rotY, radius: 2.5, height: 3.4 },
-      { id: 'co2', kind: 'barrier', x: obsB.x, z: obsB.z, rotY: obsB.rotY, radius: 2.1, height: 1.7 },
-      { id: 'co3', kind: 'cone_cluster', x: obsC.x, z: obsC.z, rotY: obsC.rotY, radius: 1.9, height: 1.5 },
-    ],
-    itemBoxCoords: itemCoords,
+    ramps,
+    gaps,
+    obstacles,
+    itemBoxCoords,
   };
 }
 
 export const COURSES: Record<CourseId, CourseDefinition> = {
-  outer: createOuterCourse(),
-  inner: createInnerCourse(),
-  cross: createCrossCourse(),
+  outer: createCourse({
+    id: 'outer',
+    name: 'コース1：芝柏グランド外周GP',
+    subtitle: '広い外周道路とジャンプ台つき落とし穴を駆け抜ける最大級サーキット',
+    roadHalfWidth: 9.5,
+    controlPoints: OUTER_CONTROL_POINTS,
+    gapFracs: [0.24, 0.62],
+    extraRamps: [{ frac: 0.45, lateral: -2.0 }],
+    obstacleSpecs: [
+      { frac: 0.14, lateral: 4.5, kind: 'bus' },
+      { frac: 0.37, lateral: -4.2, kind: 'barrier' },
+      { frac: 0.72, lateral: 4.0, kind: 'cone_cluster' },
+      { frac: 0.89, lateral: -4.0, kind: 'bus' },
+    ],
+    itemFracs: [0.10, 0.33, 0.52, 0.76, 0.93],
+  }),
+  inner: createCourse({
+    id: 'inner',
+    name: 'コース2：校舎回廊・大体育館突破',
+    subtitle: '建物の間を壁走りしながら大体育館を突き抜けるテクニカルコース',
+    roadHalfWidth: 8.5,
+    controlPoints: INNER_CONTROL_POINTS,
+    gapFracs: [0.50, 0.90],
+    extraRamps: [{ frac: 0.385, lateral: 0, width: 7.8, length: 9.2, height: 1.8 }],
+    obstacleSpecs: [
+      { frac: 0.19, lateral: -3.8, kind: 'barrier' },
+      { frac: 0.62, lateral: 3.8, kind: 'bus' },
+      { frac: 0.73, lateral: -3.6, kind: 'cone_cluster' },
+    ],
+    itemFracs: [0.12, 0.29, 0.43, 0.68, 0.83],
+  }),
+  cross: createCourse({
+    id: 'cross',
+    name: 'コース3：第1・第3グラウンド縦断',
+    subtitle: '第3グラウンドからプール横・第1グラウンド赤トラックを縦断！',
+    roadHalfWidth: 9.0,
+    controlPoints: CROSS_CONTROL_POINTS,
+    gapFracs: [0.25, 0.65],
+    extraRamps: [{ frac: 0.48, lateral: 0 }],
+    obstacleSpecs: [
+      { frac: 0.36, lateral: -4.0, kind: 'bus' },
+      { frac: 0.57, lateral: 4.0, kind: 'barrier' },
+      { frac: 0.88, lateral: -3.8, kind: 'cone_cluster' },
+    ],
+    itemFracs: [0.10, 0.31, 0.43, 0.72, 0.92],
+  }),
+  senshu_oval: createCourse({
+    id: 'senshu_oval',
+    name: '専松1：グリーン芝外周GP',
+    subtitle: '11号グリーンフィールド・400mトラック・全校舎外周を巡る高速コース',
+    roadHalfWidth: 9.5,
+    controlPoints: SENSHU_OVAL_POINTS,
+    gapFracs: [0.28, 0.68],
+    extraRamps: [{ frac: 0.48, lateral: 0 }],
+    obstacleSpecs: [
+      { frac: 0.16, lateral: 4.2, kind: 'bus' },
+      { frac: 0.40, lateral: -4.0, kind: 'barrier' },
+      { frac: 0.81, lateral: 3.8, kind: 'cone_cluster' },
+    ],
+    itemFracs: [0.11, 0.36, 0.56, 0.76, 0.91],
+  }),
+  senshu_campus: createCourse({
+    id: 'senshu_campus',
+    name: '専松2：7号館ドーム・9号体育館突破',
+    subtitle: '7号館円形ドーム横を抜け、9号総合体育館の中を突き抜ける名物コース！',
+    roadHalfWidth: 8.4,
+    controlPoints: SENSHU_CAMPUS_ALIGNED_POINTS,
+    gapFracs: [0.14, 0.87],
+    extraRamps: [{ frac: 0.46, lateral: 0 }],
+    obstacleSpecs: [
+      { frac: 0.07, lateral: -3.5, kind: 'barrier' },
+      { frac: 0.58, lateral: 3.6, kind: 'cone_cluster' },
+      { frac: 0.89, lateral: -3.6, kind: 'bus' },
+    ],
+    itemFracs: [0.10, 0.34, 0.52, 0.68, 0.93],
+  }),
+  senshu_cross: createCourse({
+    id: 'senshu_cross',
+    name: '専松3：11号芝＆赤トラック縦断',
+    subtitle: '11号人工芝サッカー場と400m赤トラックを豪快に斜め横断する特設ルート',
+    roadHalfWidth: 9.0,
+    controlPoints: SENSHU_CROSS_POINTS,
+    gapFracs: [0.33, 0.74],
+    extraRamps: [{ frac: 0.54, lateral: 0 }],
+    obstacleSpecs: [
+      { frac: 0.21, lateral: 3.8, kind: 'bus' },
+      { frac: 0.46, lateral: -3.8, kind: 'barrier' },
+      { frac: 0.87, lateral: 3.8, kind: 'cone_cluster' },
+    ],
+    itemFracs: [0.12, 0.41, 0.62, 0.81, 0.94],
+  }),
+  ultra_grand: createCourse({
+    id: 'ultra_grand',
+    name: '超レース：専松＆芝柏横断GP',
+    subtitle: '芝柏特別ルート→S字連絡高速→専松特別ルート→別路帰還の超ロング決戦！',
+    roadHalfWidth: 9.6,
+    controlPoints: ULTRA_GRAND_POINTS,
+    samplesPerSeg: 16,
+    gapFracs: [0.30, 0.58, 0.82],
+    extraRamps: [
+      { frac: 0.14, lateral: 0 },
+      { frac: 0.44, lateral: 0 },
+      { frac: 0.70, lateral: 0 },
+    ],
+    obstacleSpecs: [
+      { frac: 0.08, lateral: 4.0, kind: 'barrier' },
+      { frac: 0.36, lateral: -4.2, kind: 'bus' },
+      { frac: 0.51, lateral: 4.0, kind: 'cone_cluster' },
+      { frac: 0.75, lateral: -4.2, kind: 'bus' },
+      { frac: 0.91, lateral: 4.0, kind: 'barrier' },
+    ],
+    itemFracs: [0.06, 0.22, 0.38, 0.48, 0.64, 0.76, 0.93],
+  }),
 };
 
 export function isSampleInGap(course: CourseDefinition, idx: number): TrackGap | null {
-  const n = course.samples.length;
   for (const gap of course.gaps) {
     if (gap.startIdx <= gap.endIdx) {
       if (idx >= gap.startIdx && idx <= gap.endIdx) return gap;
     } else {
       if (idx >= gap.startIdx || idx <= gap.endIdx) return gap;
     }
-    // safety wrap check unused
-    void n;
   }
   return null;
 }
@@ -410,7 +637,7 @@ export function getNearestTrackInfo(
   let bestDistSq = Infinity;
 
   if (hintIdx !== undefined) {
-    const windowRadius = 26;
+    const windowRadius = 28;
     for (let offset = -windowRadius; offset <= windowRadius; offset++) {
       const idx = (hintIdx + offset + n) % n;
       const s = samples[idx];
@@ -422,7 +649,7 @@ export function getNearestTrackInfo(
         bestIdx = idx;
       }
     }
-    if (bestDistSq < 1600) {
+    if (bestDistSq < 1800) {
       return {
         idx: bestIdx,
         distSq: bestDistSq,
@@ -494,6 +721,8 @@ export function getBuildingColliders(courseId: CourseId): Array<{
   halfD: number;
   rotY: number;
 }> {
+  const { buildings } = getCampusDataForCourse(courseId);
+
   const boxes: Array<{
     id: string;
     x: number;
@@ -503,8 +732,12 @@ export function getBuildingColliders(courseId: CourseId): Array<{
     rotY: number;
   }> = [];
 
-  for (const b of CAMPUS_BUILDINGS) {
-    if (courseId === 'inner' && b.allowInnerPassThrough && b.passThroughHalfWidth) {
+  for (const b of buildings) {
+    const allowGymTunnel =
+      courseId === 'inner' ||
+      courseId === 'senshu_campus' ||
+      (courseId === 'ultra_grand' && b.id === 'senshu_9gokan');
+    if (allowGymTunnel && b.allowInnerPassThrough && b.passThroughHalfWidth) {
       const wingWidth = (b.width - b.passThroughHalfWidth * 2) * 0.5;
       if (wingWidth > 1) {
         const offset = b.passThroughHalfWidth + wingWidth * 0.5;
@@ -592,10 +825,6 @@ export function resolveBuildingCollision(
   return { x: px, z: pz, hit };
 }
 
-/**
- * Checks if a road edge point (x, z) sits inside or too close to any building collider,
- * so roadside fences automatically yield to adjacent building walls!
- */
 export function isNearBuilding(courseId: CourseId, x: number, z: number, margin = 2.0): boolean {
   return resolveBuildingCollision(courseId, x, z, margin).hit;
 }

@@ -7,7 +7,15 @@ import { PauseModal, ResultsModal } from './components/ResultsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleMenu } from './components/TitleMenu';
 import { soundEngine } from './game/audio';
-import { loadSettings, PLAYER_COLORS, saveSettings } from './game/catalog';
+import {
+  cycleGameEdition,
+  EDITION_META,
+  getAvailableChassisIds,
+  getAvailableTireIds,
+  loadSettings,
+  PLAYER_COLORS,
+  saveSettings,
+} from './game/catalog';
 import type {
   ChassisId,
   GameScreen,
@@ -23,6 +31,7 @@ import type {
 import { PeerRoomManager } from './net/peerManager';
 
 const INITIAL_ROOM_SETTINGS: RoomSettings = {
+  edition: 'shiba',
   courseId: 'outer',
   laps: 3,
   cpuCount: 3,
@@ -43,10 +52,15 @@ const INITIAL_HUD: RaceHudState = {
   spinActive: false,
   shieldActive: false,
   starActive: false,
+  slipstreamPct: 0,
   elapsedMs: 0,
   minimapKarts: [],
   nameplates: [],
 };
+
+const DEFAULT_NAMES = new Set(
+  Object.values(EDITION_META).map((m) => m.defaultPlayerName)
+);
 
 export default function App() {
   const autostart =
@@ -103,7 +117,19 @@ export default function App() {
     soundEngine.setMuted(gameSettings.muted);
   }, [gameSettings.muted]);
 
-  // Global keyboard shortcuts (Escape / P pause, M mute, Enter/Space on title when not typing)
+  // Switch Mario-Kart-style looping BGM across Garage Lobby & Race
+  useEffect(() => {
+    if (screen === 'lobby') {
+      soundEngine.setBgmMode('garage');
+    } else if (screen === 'playing') {
+      const isFinalLap = hud.lap >= roomSettings.laps && roomSettings.laps > 1;
+      soundEngine.setBgmMode(isFinalLap ? 'race_final' : 'race');
+    } else {
+      soundEngine.setBgmMode('none');
+    }
+  }, [screen, hud.lap, roomSettings.laps]);
+
+  // Global keyboard shortcuts (Escape / P pause, M mute)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -132,6 +158,32 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showSettingsModal]);
+
+  const clampPartsForEdition = (edition: RoomSettings['edition'], c: ChassisId, t: TireId) => {
+    const availC = getAvailableChassisIds(edition);
+    const availT = getAvailableTireIds(edition);
+    return {
+      nextC: availC.includes(c) ? c : availC[0],
+      nextT: availT.includes(t) ? t : availT[0],
+    };
+  };
+
+  const handleCycleEdition = () => {
+    soundEngine.playClick();
+    const nextEdition = cycleGameEdition(roomSettings.edition);
+    const meta = EDITION_META[nextEdition];
+    setRoomSettings((prev) => ({
+      ...prev,
+      edition: nextEdition,
+      courseId: meta.defaultCourseId,
+    }));
+    const { nextC, nextT } = clampPartsForEdition(nextEdition, chassisId, tireId);
+    setChassisId(nextC);
+    setTireId(nextT);
+    setPlayerName((prevName) =>
+      DEFAULT_NAMES.has(prevName.trim()) ? meta.defaultPlayerName : prevName
+    );
+  };
 
   const ensurePeerManager = () => {
     if (peerManagerRef.current) {
@@ -177,6 +229,9 @@ export default function App() {
     soundEngine.playClick();
     peerManagerRef.current?.destroy();
     peerManagerRef.current = null;
+    const { nextC, nextT } = clampPartsForEdition(roomSettings.edition, chassisId, tireId);
+    setChassisId(nextC);
+    setTireId(nextT);
     setPlayMode('solo');
     setRoomId('');
     setLocalPlayerId('local_p1');
@@ -184,10 +239,10 @@ export default function App() {
     setLobbyPlayers([
       {
         id: 'local_p1',
-        name: playerName.trim() || '芝柏レーサー',
+        name: playerName.trim() || EDITION_META[roomSettings.edition].defaultPlayerName,
         color: PLAYER_COLORS[0],
-        chassisId,
-        tireId,
+        chassisId: nextC,
+        tireId: nextT,
         ready: false,
         isHost: true,
         isCpu: false,
@@ -199,8 +254,17 @@ export default function App() {
   const handleCreateRoom = async (name: string) => {
     soundEngine.playClick();
     const mgr = ensurePeerManager();
+    const { nextC, nextT } = clampPartsForEdition(roomSettings.edition, chassisId, tireId);
+    setChassisId(nextC);
+    setTireId(nextT);
     try {
-      const code = await mgr.createRoom(name, chassisId, tireId);
+      const code = await mgr.createRoom(
+        name,
+        nextC,
+        nextT,
+        roomSettings.edition,
+        roomSettings.courseId
+      );
       setPlayMode('host');
       setRoomId(code);
       setIsReady(false);
@@ -302,6 +366,7 @@ export default function App() {
           chassisId={chassisId}
           tireId={tireId}
           playerColor={localColor}
+          quality={gameSettings.quality}
         />
       ) : (
         <RaceViewport
@@ -311,6 +376,7 @@ export default function App() {
           lobbyPlayers={lobbyPlayers}
           localPlayerId={localPlayerId}
           bindings={gameSettings.bindings}
+          quality={gameSettings.quality}
           peerManager={peerManagerRef.current}
           onHudUpdate={setHud}
           onRaceFinish={handleRaceFinish}
@@ -321,13 +387,14 @@ export default function App() {
 
       {screen === 'title' && (
         <TitleMenu
+          edition={roomSettings.edition}
+          onCycleEdition={handleCycleEdition}
           playerName={playerName}
           onChangePlayerName={setPlayerName}
           onPlaySolo={handlePlaySolo}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           onOpenSettings={() => setShowSettingsModal(true)}
-          bindings={gameSettings.bindings}
           netStatus={netStatus}
           netError={netError}
         />

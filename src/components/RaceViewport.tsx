@@ -2,13 +2,23 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { soundEngine } from '../game/audio';
-import { CPU_NAMES, PLAYER_COLORS } from '../game/catalog';
+import { ULTRA_SENSHU_OFFSET } from '../game/campus';
+import {
+  CPU_NAMES,
+  getAvailableChassisIds,
+  getAvailableTireIds,
+  getEditionFromCourseId,
+  PLAYER_COLORS,
+  SENSHU_CPU_NAMES,
+} from '../game/catalog';
+import { fetchGeminiCpuStrategies } from '../game/geminiCpu';
 import {
   buildCampusAndTrackScene,
   buildHazardMesh,
   buildKartMesh,
   buildProjectileMesh,
   detectSoftwareWebGL,
+  disposeObject3D,
   type BuiltCampusScene,
   type KartMeshRig,
 } from '../game/models';
@@ -17,13 +27,16 @@ import {
   computeRankings,
   createInitialKartState,
   resolveKartToKartCollisions,
+  SLIPSTREAM_CHARGE_SECONDS,
   stepHazardsAndProjectiles,
   stepKartPhysics,
+  stepSlipstream,
   useKartItem,
 } from '../game/physics';
 import { createContactShadowTexture } from '../game/textures';
 import { COURSES, getStartingGridSlot, resolveBuildingCollision } from '../game/tracks';
 import type {
+  CpuAiDirective,
   GameScreen,
   HazardEntity,
   InputState,
@@ -34,6 +47,7 @@ import type {
   NetMessage,
   PlayerLobbyInfo,
   ProjectileEntity,
+  QualityMode,
   RaceHudState,
   RaceResultEntry,
   RoomSettings,
@@ -47,6 +61,7 @@ interface RaceViewportProps {
   lobbyPlayers: PlayerLobbyInfo[];
   localPlayerId: string;
   bindings: KeyBindings;
+  quality: QualityMode;
   peerManager: PeerRoomManager | null;
   onHudUpdate: (hud: RaceHudState) => void;
   onRaceFinish: (results: RaceResultEntry[]) => void;
@@ -82,6 +97,7 @@ export function RaceViewport({
   lobbyPlayers,
   localPlayerId,
   bindings,
+  quality,
   peerManager,
   onHudUpdate,
   onRaceFinish,
@@ -101,6 +117,8 @@ export function RaceViewport({
   localPlayerIdRef.current = localPlayerId;
   const bindingsRef = useRef(bindings);
   bindingsRef.current = bindings;
+  const qualityRef = useRef(quality);
+  qualityRef.current = quality;
   const peerManagerRef = useRef(peerManager);
   peerManagerRef.current = peerManager;
   const onHudUpdateRef = useRef(onHudUpdate);
@@ -109,6 +127,14 @@ export function RaceViewport({
   onRaceFinishRef.current = onRaceFinish;
   const onStatusBannerRef = useRef(onStatusBanner);
   onStatusBannerRef.current = onStatusBanner;
+
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const softwareGlRef = useRef(false);
+  const cpuDirectivesRef = useRef<Map<string, CpuAiDirective>>(new Map());
+  const geminiPendingRef = useRef(false);
+  const geminiLastFetchMsRef = useRef(0);
+  const geminiErrorLoggedRef = useRef(false);
+  const geminiAbortRef = useRef<AbortController | null>(null);
 
   // Mutable simulation state shared between scene setup & session resets
   const simRef = useRef<{
@@ -127,15 +153,19 @@ export function RaceViewport({
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
+    softwareGlRef.current = isSoftwareGl;
+    const initialLowPerf = isSoftwareGl || qualityRef.current === 'light';
+
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: !initialLowPerf,
       powerPreference: 'high-performance',
     });
+    rendererRef.current = renderer;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.setPixelRatio(initialLowPerf ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = !initialLowPerf;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(renderer.domElement);
@@ -150,7 +180,7 @@ export function RaceViewport({
       62,
       (container.clientWidth || 1280) / (container.clientHeight || 720),
       0.5,
-      900
+      1650
     );
     camera.position.set(-105, 58, 175);
 
@@ -219,16 +249,7 @@ export function RaceViewport({
 
     // Input tracking on window
     const keysDown = new Set<string>();
-    let jumpBuffered = false;
     let itemBuffered = false;
-
-    const matchesJumpKey = (code: string) => {
-      const bound = bindingsRef.current.jump;
-      if (bound === 'ShiftLeft' || bound === 'ShiftRight') {
-        return code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyE';
-      }
-      return code === bound;
-    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (screenRef.current !== 'playing') return;
@@ -236,7 +257,6 @@ export function RaceViewport({
         e.preventDefault();
       }
       if (!keysDown.has(e.code)) {
-        if (matchesJumpKey(e.code)) jumpBuffered = true;
         if (e.code === bindingsRef.current.item) itemBuffered = true;
       }
       keysDown.add(e.code);
@@ -248,7 +268,6 @@ export function RaceViewport({
 
     const clearInputs = () => {
       keysDown.clear();
-      jumpBuffered = false;
       itemBuffered = false;
     };
 
@@ -257,12 +276,24 @@ export function RaceViewport({
     window.addEventListener('blur', clearInputs);
     document.addEventListener('visibilitychange', clearInputs);
 
+    let slowFrames = 0;
+    let autoDowngraded = false;
+
     const clearDynamicEntities = () => {
-      for (const rig of kartRigs.values()) scene.remove(rig.root);
+      for (const rig of kartRigs.values()) {
+        scene.remove(rig.root);
+        disposeObject3D(rig.root);
+      }
       kartRigs.clear();
-      for (const hm of hazardMeshes.values()) scene.remove(hm);
+      for (const hm of hazardMeshes.values()) {
+        scene.remove(hm);
+        disposeObject3D(hm);
+      }
       hazardMeshes.clear();
-      for (const pm of projectileMeshes.values()) scene.remove(pm);
+      for (const pm of projectileMeshes.values()) {
+        scene.remove(pm);
+        disposeObject3D(pm);
+      }
       projectileMeshes.clear();
       hazards = [];
       projectiles = [];
@@ -272,12 +303,60 @@ export function RaceViewport({
       }
     };
 
+    const triggerGeminiCpuUpdate = (
+      course: (typeof COURSES)[keyof typeof COURSES],
+      curSettings: RoomSettings,
+      activeKarts: KartState[],
+      nowMs: number
+    ) => {
+      if (geminiPendingRef.current || curSettings.cpuCount <= 0) return;
+      if (!activeKarts.some((k) => k.isCpu && !k.finished)) return;
+
+      geminiPendingRef.current = true;
+      geminiLastFetchMsRef.current = nowMs;
+      const ctrl = new AbortController();
+      geminiAbortRef.current = ctrl;
+
+      void fetchGeminiCpuStrategies({
+        course,
+        difficulty: curSettings.cpuDifficulty,
+        totalLaps: curSettings.laps,
+        karts: activeKarts,
+        signal: ctrl.signal,
+      })
+        .then((res) => {
+          if (disposed || ctrl.signal.aborted) return;
+          if (res.ok) {
+            for (const strat of res.data.strategies) {
+              cpuDirectivesRef.current.set(strat.id, strat);
+            }
+          } else if (!geminiErrorLoggedRef.current) {
+            geminiErrorLoggedRef.current = true;
+            console.warn('[Gemini CPU]', res.error);
+          }
+        })
+        .finally(() => {
+          if (geminiAbortRef.current === ctrl) {
+            geminiAbortRef.current = null;
+          }
+          geminiPendingRef.current = false;
+        });
+    };
+
     const rebuildSession = () => {
+      geminiAbortRef.current?.abort();
+      geminiAbortRef.current = null;
+      geminiPendingRef.current = false;
+      geminiLastFetchMsRef.current = 0;
+      geminiErrorLoggedRef.current = false;
+      cpuDirectivesRef.current.clear();
+
       clearDynamicEntities();
       clearInputs();
 
       const curSettings = settingsRef.current;
       const course = COURSES[curSettings.courseId];
+      const curLowPerf = isSoftwareGl || qualityRef.current === 'light' || autoDowngraded;
 
       if (builtCampus) {
         scene.remove(builtCampus.worldGroup);
@@ -285,7 +364,7 @@ export function RaceViewport({
         builtCampus = null;
       }
 
-      builtCampus = buildCampusAndTrackScene(scene, course, maxAniso, isSoftwareGl);
+      builtCampus = buildCampusAndTrackScene(scene, course, maxAniso, isSoftwareGl, curLowPerf);
 
       // Build Item Box logical states
       itemBoxes = course.itemBoxCoords.map((pt, idx) => ({
@@ -296,31 +375,38 @@ export function RaceViewport({
         respawnTimer: 0,
       }));
 
-      // Build Racers list: human lobby players + CPU fillers
+      // Build Racers list: human lobby players + CPU fillers matching edition
+      const activeEdition = curSettings.edition ?? getEditionFromCourseId(curSettings.courseId);
+      const chassisIds = getAvailableChassisIds(activeEdition);
+      const tireIds = getAvailableTireIds(activeEdition);
+      const cpuPool = activeEdition === 'shiba' ? CPU_NAMES : SENSHU_CPU_NAMES;
+
       const humans = lobbyPlayersRef.current;
       const racers: PlayerLobbyInfo[] =
         humans.length > 0
-          ? [...humans]
+          ? humans.map((p) => ({
+              ...p,
+              chassisId: chassisIds.includes(p.chassisId) ? p.chassisId : chassisIds[0],
+              tireId: tireIds.includes(p.tireId) ? p.tireId : tireIds[0],
+            }))
           : [
               {
                 id: localPlayerIdRef.current || 'local',
                 name: 'プレイヤー',
                 color: PLAYER_COLORS[0],
-                chassisId: 'standard',
-                tireId: 'normal',
+                chassisId: chassisIds[0],
+                tireId: tireIds[0],
                 ready: true,
                 isHost: true,
                 isCpu: false,
               },
             ];
 
-      const chassisIds: PlayerLobbyInfo['chassisId'][] = ['standard', 'speedster', 'buggy', 'gt'];
-      const tireIds: PlayerLobbyInfo['tireId'][] = ['normal', 'slick', 'offroad', 'roller'];
       for (let c = 0; c < curSettings.cpuCount; c++) {
         const colorIdx = (racers.length + c) % PLAYER_COLORS.length;
         racers.push({
           id: `cpu_${c}`,
-          name: CPU_NAMES[c % CPU_NAMES.length],
+          name: cpuPool[c % cpuPool.length],
           color: PLAYER_COLORS[colorIdx],
           chassisId: chassisIds[(c + 1) % chassisIds.length],
           tireId: tireIds[(c + 2) % tireIds.length],
@@ -352,7 +438,7 @@ export function RaceViewport({
         karts.push(kart);
         kartSteps.set(kart.id, accumulatedSteps);
 
-        const rig = buildKartMesh(r.chassisId, r.tireId, r.color, shadowTex);
+        const rig = buildKartMesh(r.chassisId, r.tireId, r.color, shadowTex, !curLowPerf);
         rig.root.position.set(kart.x, kart.y, kart.z);
         rig.root.rotation.y = kart.heading;
         scene.add(rig.root);
@@ -375,6 +461,10 @@ export function RaceViewport({
       prevLocalLap = 1;
       trauma = 0;
       onStatusBannerRef.current(null);
+
+      if (screenRef.current === 'playing' && (!peerManagerRef.current || peerManagerRef.current.getIsHost())) {
+        triggerGeminiCpuUpdate(course, curSettings, karts, performance.now());
+      }
 
       if (!isSoftwareGl) {
         renderer.compile(scene, camera);
@@ -446,6 +536,26 @@ export function RaceViewport({
       const nowMs = performance.now();
       const rawDt = Math.max(0.001, (nowMs - lastTimeMs) / 1000);
       lastTimeMs = nowMs;
+
+      // Adaptive performance guard for lower-spec PCs in 'auto' mode
+      if (!isSoftwareGl && qualityRef.current === 'auto' && !autoDowngraded && rawDt < 0.25) {
+        if (rawDt > 0.032) {
+          slowFrames += 1;
+          if (slowFrames >= 45) {
+            autoDowngraded = true;
+            renderer.setPixelRatio(1);
+            renderer.shadowMap.enabled = false;
+            scene.traverse((obj) => {
+              if (obj instanceof THREE.DirectionalLight) {
+                obj.castShadow = false;
+              }
+            });
+          }
+        } else if (slowFrames > 0) {
+          slowFrames -= 1;
+        }
+      }
+
       // Sub-step elapsed time in chunks <= 0.05s so software WebGL stays real-time without tunneling
       const totalFrameDt = Math.min(rawDt, 0.25);
       const subSteps = Math.max(1, Math.ceil(totalFrameDt / 0.05));
@@ -457,10 +567,15 @@ export function RaceViewport({
       // 1. Title Live World Camera Flyover
       if (curScreen === 'title') {
         flyoverAngle += totalFrameDt * 0.14;
-        const camX = Math.cos(flyoverAngle) * 225;
-        const camZ = Math.sin(flyoverAngle) * 235;
-        camera.position.set(camX, 82, camZ);
-        camera.lookAt(0, 8, -10);
+        const isUltra = curSettings.courseId === 'ultra_grand';
+        const centerX = isUltra ? ULTRA_SENSHU_OFFSET.x * 0.5 : 0;
+        const rx = isUltra ? 430 : 225;
+        const rz = isUltra ? 305 : 235;
+        const camY = isUltra ? 148 : 82;
+        const camX = centerX + Math.cos(flyoverAngle) * rx;
+        const camZ = Math.sin(flyoverAngle) * rz;
+        camera.position.set(camX, camY, camZ);
+        camera.lookAt(centerX, isUltra ? 10 : 8, isUltra ? 0 : -10);
         camera.fov = 56;
         camera.updateProjectionMatrix();
 
@@ -477,6 +592,15 @@ export function RaceViewport({
 
       // 2. Active Race Simulation
       if (curScreen === 'playing') {
+        const isHostOrSoloNow = !peerManagerRef.current || peerManagerRef.current.getIsHost();
+        if (
+          isHostOrSoloNow &&
+          curSettings.cpuCount > 0 &&
+          (geminiLastFetchMsRef.current === 0 || nowMs - geminiLastFetchMsRef.current >= 5000)
+        ) {
+          triggerGeminiCpuUpdate(course, curSettings, karts, nowMs);
+        }
+
         const bnd = bindingsRef.current;
         for (let step = 0; step < subSteps; step++) {
           const raceStarted = countdownTimer <= 0;
@@ -486,12 +610,12 @@ export function RaceViewport({
             countdownValue = ceilSec;
             if (ceilSec < lastBeepSec && ceilSec >= 1) {
               lastBeepSec = ceilSec;
-              soundEngine.playCountdownBeep(false);
+              soundEngine.playCountdownBeep(ceilSec);
             }
             if (countdownTimer === 0 && lastBeepSec !== 0) {
               lastBeepSec = 0;
               countdownValue = 0;
-              soundEngine.playCountdownBeep(true);
+              soundEngine.playCountdownBeep(0);
               bannerTimer = 0.9;
               onStatusBannerRef.current('GO!!');
             }
@@ -513,11 +637,9 @@ export function RaceViewport({
             backward: keysDown.has(bnd.brake) || keysDown.has('ArrowDown'),
             left: keysDown.has(bnd.left) || keysDown.has('ArrowLeft'),
             right: keysDown.has(bnd.right) || keysDown.has('ArrowRight'),
-            jumpJustPressed: step === 0 ? jumpBuffered : false,
             itemJustPressed: step === 0 ? itemBuffered : false,
           };
           if (step === 0) {
-            jumpBuffered = false;
             itemBuffered = false;
           }
 
@@ -543,10 +665,18 @@ export function RaceViewport({
 
             if (res.events.jumped) {
               soundEngine.playJump();
-              spawnParticles(kart.x, kart.y, kart.z, 6, 4);
+              spawnParticles(kart.x, kart.y, kart.z, 10, 5);
             }
             if (res.events.landed) soundEngine.playLand();
-            if (res.events.boosted) {
+            if (res.events.rampLandBoost) {
+              soundEngine.playBoost();
+              trauma = Math.min(1, trauma + 0.38);
+              spawnParticles(kart.x, kart.y, kart.z, 12, 6);
+              if (bannerTimer <= 0) {
+                bannerTimer = 1.0;
+                onStatusBannerRef.current('ジャンプアクション加速！');
+              }
+            } else if (res.events.boosted) {
               soundEngine.playBoost();
               trauma = Math.min(1, trauma + 0.35);
             }
@@ -629,7 +759,8 @@ export function RaceViewport({
               course,
               curSettings.cpuDifficulty,
               karts,
-              cpuIdx++
+              cpuIdx++,
+              cpuDirectivesRef.current.get(kart.id)
             );
             const steps = kartSteps.get(kart.id) ?? 0;
             const res = stepKartPhysics(
@@ -664,6 +795,19 @@ export function RaceViewport({
         }
 
         resolveKartToKartCollisions(karts);
+
+        // Drafting / Slipstream boost when following closely behind another kart
+        const triggeredSlipIds = stepSlipstream(karts, dt, raceStarted);
+        const localKartSlip = karts.find((k) => k.isLocal);
+        if (localKartSlip && triggeredSlipIds.includes(localKartSlip.id)) {
+          soundEngine.playSlipstreamBoost();
+          trauma = Math.min(1, trauma + 0.42);
+          spawnParticles(localKartSlip.x, localKartSlip.y, localKartSlip.z, 14, 6);
+          if (bannerTimer <= 0) {
+            bannerTimer = 1.25;
+            onStatusBannerRef.current('スリップストリーム加速！');
+          }
+        }
 
         const itemStep = stepHazardsAndProjectiles({
           hazards,
@@ -824,6 +968,13 @@ export function RaceViewport({
           10,
           dt
         );
+        const wantPitch = !kart.grounded && kart.pendingRampBoost > 0 ? -0.26 : 0;
+        rig.bodyTiltGroup.rotation.x = THREE.MathUtils.damp(
+          rig.bodyTiltGroup.rotation.x,
+          wantPitch,
+          12,
+          dt
+        );
 
         const sq = kart.jumpSquash > 0 ? 1 + Math.sin((kart.jumpSquash / 0.22) * Math.PI) * 0.16 : 1;
         rig.bodyTiltGroup.scale.set(1 / Math.sqrt(sq), sq, 1 / Math.sqrt(sq));
@@ -862,18 +1013,37 @@ export function RaceViewport({
         rig.shadowDisc.position.y = Math.max(0.04, -kart.y + 0.045);
       }
 
-      // Animate Item Boxes
-      if (builtCampus) {
-        for (let i = 0; i < builtCampus.itemBoxes.length; i++) {
-          const vis = builtCampus.itemBoxes[i];
+      // Animate Instanced Item Boxes (2 draw calls total)
+      if (builtCampus && course.itemBoxCoords.length > 0) {
+        const boxTime = nowMs * 0.004;
+        const boxRot = nowMs * 0.0018;
+        for (let i = 0; i < course.itemBoxCoords.length; i++) {
+          const pt = course.itemBoxCoords[i];
           const logic = itemBoxes[i];
           const active = curSettings.itemsEnabled && (!logic || logic.respawnTimer <= 0);
-          vis.group.visible = active;
           if (active) {
-            vis.cube.rotation.y += dt * 1.8;
-            vis.cube.position.y = 1.35 + Math.sin(performance.now() * 0.004 + i) * 0.18;
+            _dummyObj.position.set(pt.x, 1.35 + Math.sin(boxTime + i) * 0.18, pt.z);
+            _dummyObj.rotation.set(0, boxRot + i * 0.4, 0);
+            _dummyObj.scale.set(1, 1, 1);
+            _dummyObj.updateMatrix();
+            builtCampus.itemBoxCubesInst.setMatrixAt(i, _dummyObj.matrix);
+
+            _dummyObj.position.set(pt.x, 0.055, pt.z);
+            _dummyObj.rotation.set(0, 0, 0);
+            _dummyObj.scale.set(1, 1, 1);
+            _dummyObj.updateMatrix();
+            builtCampus.itemBoxShadowsInst.setMatrixAt(i, _dummyObj.matrix);
+          } else {
+            _dummyObj.position.set(0, -100, 0);
+            _dummyObj.rotation.set(0, 0, 0);
+            _dummyObj.scale.setScalar(0.001);
+            _dummyObj.updateMatrix();
+            builtCampus.itemBoxCubesInst.setMatrixAt(i, _dummyObj.matrix);
+            builtCampus.itemBoxShadowsInst.setMatrixAt(i, _dummyObj.matrix);
           }
         }
+        builtCampus.itemBoxCubesInst.instanceMatrix.needsUpdate = true;
+        builtCampus.itemBoxShadowsInst.instanceMatrix.needsUpdate = true;
       }
 
       // Sync Hazard Meshes
@@ -881,6 +1051,7 @@ export function RaceViewport({
       for (const [id, mesh] of hazardMeshes.entries()) {
         if (!activeHazardIds.has(id)) {
           scene.remove(mesh);
+          disposeObject3D(mesh);
           hazardMeshes.delete(id);
         }
       }
@@ -900,6 +1071,7 @@ export function RaceViewport({
       for (const [id, mesh] of projectileMeshes.entries()) {
         if (!activeProjIds.has(id)) {
           scene.remove(mesh);
+          disposeObject3D(mesh);
           projectileMeshes.delete(id);
         }
       }
@@ -985,6 +1157,10 @@ export function RaceViewport({
             spinActive: localK.spinTimer > 0,
             shieldActive: localK.shieldTimer > 0,
             starActive: localK.starTimer > 0,
+            slipstreamPct: Math.min(
+              100,
+              Math.round((localK.slipstreamCharge / SLIPSTREAM_CHARGE_SECONDS) * 100)
+            ),
             elapsedMs: raceElapsedMs,
             minimapKarts: karts.map((k) => ({
               id: k.id,
@@ -1023,6 +1199,8 @@ export function RaceViewport({
 
     return () => {
       disposed = true;
+      geminiAbortRef.current?.abort();
+      geminiAbortRef.current = null;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       ro.disconnect();
@@ -1039,18 +1217,27 @@ export function RaceViewport({
       envTex.dispose();
       shadowTex.dispose();
       renderer.dispose();
+      rendererRef.current = null;
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
   }, []);
 
-  // Trigger clean session rebuild when entering a new race session or switching course
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || softwareGlRef.current) return;
+    const lowPerf = quality === 'light';
+    renderer.setPixelRatio(lowPerf ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = !lowPerf;
+  }, [quality]);
+
+  // Trigger clean session rebuild when entering a new race session or switching course/quality tier
   useEffect(() => {
     if (screen === 'playing' || screen === 'title') {
       simRef.current?.rebuildSession();
     }
-  }, [raceSessionId, settings.courseId, screen === 'title']);
+  }, [raceSessionId, settings.courseId, screen === 'title', quality === 'light']);
 
   return (
     <div

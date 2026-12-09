@@ -10,7 +10,6 @@ interface SettingsModalProps {
 }
 
 const BINDING_LABELS: Array<{ key: keyof KeyBindings; label: string; note: string }> = [
-  { key: 'jump', label: 'ジャンプ', note: '初期: Shift / E' },
   { key: 'item', label: 'アイテム使用', note: '初期: Space' },
   { key: 'accelerate', label: 'アクセル（前進）', note: '初期: W（↑キーも併用可）' },
   { key: 'brake', label: 'ブレーキ / バック', note: '初期: S（↓キーも併用可）' },
@@ -22,6 +21,7 @@ export function SettingsModal({ settings, onSave, onClose }: SettingsModalProps)
   const [draft, setDraft] = useState<GameSettings>(() => ({
     bindings: { ...settings.bindings },
     muted: settings.muted,
+    quality: settings.quality,
   }));
   const [listeningField, setListeningField] = useState<keyof KeyBindings | null>(null);
 
@@ -54,9 +54,9 @@ export function SettingsModal({ settings, onSave, onClose }: SettingsModalProps)
       aria-label="操作設定"
       className="fixed inset-0 z-40 bg-slate-950/80 flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-white">操作キー・サウンド設定</h2>
+          <h2 className="text-lg font-bold text-white">操作キー・パフォーマンス設定</h2>
           <button
             type="button"
             aria-label="閉じる"
@@ -96,7 +96,36 @@ export function SettingsModal({ settings, onSave, onClose }: SettingsModalProps)
         </div>
 
         <div className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800">
-          <span className="text-sm font-bold text-white">効果音</span>
+          <div>
+            <div className="text-sm font-bold text-white">描画パフォーマンス</div>
+            <div className="text-xs text-slate-400">PCに合わせて軽量化・自動最適化</div>
+          </div>
+          <div className="inline-flex p-1 rounded-lg bg-slate-900 border border-slate-800 gap-1">
+            {(
+              [
+                { id: 'auto', label: '自動' },
+                { id: 'balanced', label: '標準' },
+                { id: 'light', label: '軽量' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDraft((p) => ({ ...p, quality: opt.id }))}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                  draft.quality === opt.id
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800">
+          <span className="text-sm font-bold text-white">BGM・効果音</span>
           <button
             type="button"
             onClick={() => setDraft((p) => ({ ...p, muted: !p.muted }))}
