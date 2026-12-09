@@ -1,0 +1,6 @@
+{
+  "name": "芝柏レースパーティ",
+  "description": "芝浦工業大学柏のキャンパスを舞台に、PeerJSのオンライン対戦とマシンカスタムが楽しめる3Dカートレースゲーム。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

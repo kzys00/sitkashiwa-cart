@@ -1,0 +1,839 @@
+import { computeKartStats, ITEM_METADATA } from './catalog';
+import {
+  type CourseDefinition,
+  getNearestTrackInfo,
+  getSurfaceAt,
+  isNearBuilding,
+  isSampleInGap,
+  resolveBuildingCollision,
+} from './tracks';
+import type {
+  CpuDifficulty,
+  HazardEntity,
+  InputState,
+  ItemBoxState,
+  ItemType,
+  KartState,
+  ProjectileEntity,
+} from './types';
+
+export interface PhysicsEvents {
+  jumped?: boolean;
+  landed?: boolean;
+  boosted?: boolean;
+  slowed?: boolean;
+  spun?: boolean;
+  fellInPit?: boolean;
+  pickedItem?: ItemType;
+  usedItem?: ItemType;
+  hitObstacle?: boolean;
+  finished?: boolean;
+}
+
+const GRAVITY = 26;
+const KART_RADIUS = 1.15;
+const CAMPUS_BOUND = 340;
+// Strict global speed cap so speed can never climb endlessly (~163 km/h max)
+export const ABSOLUTE_MAX_SPEED = 48;
+
+export function createInitialKartState(params: {
+  id: string;
+  name: string;
+  color: string;
+  chassisId: KartState['chassisId'];
+  tireId: KartState['tireId'];
+  isCpu: boolean;
+  isLocal: boolean;
+  spawnX: number;
+  spawnZ: number;
+  spawnHeading: number;
+  course: CourseDefinition;
+}): { kart: KartState; accumulatedSteps: number } {
+  const nearest = getNearestTrackInfo(params.course, params.spawnX, params.spawnZ);
+  const n = params.course.samples.length;
+  const initialSteps = nearest.idx > n * 0.5 ? nearest.idx - n : nearest.idx;
+
+  return {
+    kart: {
+      id: params.id,
+      name: params.name,
+      color: params.color,
+      chassisId: params.chassisId,
+      tireId: params.tireId,
+      isCpu: params.isCpu,
+      isLocal: params.isLocal,
+      x: params.spawnX,
+      y: 0,
+      z: params.spawnZ,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      heading: params.spawnHeading,
+      speed: 0,
+      steerAngle: 0,
+      grounded: true,
+      boostTimer: 0,
+      slowTimer: 0,
+      spinTimer: 0,
+      invulnTimer: 0,
+      shieldTimer: 0,
+      starTimer: 0,
+      pitRespawnTimer: 0,
+      jumpSquash: 0,
+      heldItem: null,
+      lap: 1,
+      waypointIdx: nearest.idx,
+      trackProgress: initialSteps / n,
+      maxProgressReached: initialSteps / n,
+      finished: false,
+      finishTimeMs: null,
+      rank: 1,
+    },
+    accumulatedSteps: initialSteps,
+  };
+}
+
+export function stepKartPhysics(
+  kart: KartState,
+  accumulatedSteps: number,
+  input: InputState,
+  course: CourseDefinition,
+  totalLaps: number,
+  elapsedMs: number,
+  dt: number,
+  raceStarted: boolean
+): { accumulatedSteps: number; events: PhysicsEvents } {
+  const events: PhysicsEvents = {};
+  const stats = computeKartStats(kart.chassisId, kart.tireId);
+
+  // Tick timers
+  if (kart.boostTimer > 0) kart.boostTimer = Math.max(0, kart.boostTimer - dt);
+  if (kart.slowTimer > 0) kart.slowTimer = Math.max(0, kart.slowTimer - dt);
+  if (kart.spinTimer > 0) kart.spinTimer = Math.max(0, kart.spinTimer - dt);
+  if (kart.invulnTimer > 0) kart.invulnTimer = Math.max(0, kart.invulnTimer - dt);
+  if (kart.shieldTimer > 0) kart.shieldTimer = Math.max(0, kart.shieldTimer - dt);
+  if (kart.starTimer > 0) kart.starTimer = Math.max(0, kart.starTimer - dt);
+  if (kart.pitRespawnTimer > 0) kart.pitRespawnTimer = Math.max(0, kart.pitRespawnTimer - dt);
+  if (kart.jumpSquash > 0) kart.jumpSquash = Math.max(0, kart.jumpSquash - dt);
+
+  if (!raceStarted) {
+    return { accumulatedSteps, events };
+  }
+
+  const nearest = getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
+  const onRoad = nearest.dist <= course.roadHalfWidth + 0.6;
+  const surface = getSurfaceAt(course, kart.x, kart.z);
+
+  const isSpinning = kart.spinTimer > 0;
+  const isSlowed = kart.slowTimer > 0 && kart.starTimer <= 0;
+  const isBoosting = kart.boostTimer > 0;
+  const isStar = kart.starTimer > 0;
+
+  let effectiveMaxSpeed = stats.maxSpeed;
+  if (!onRoad && !isBoosting && !isStar) {
+    effectiveMaxSpeed *= stats.offroadGrip;
+  }
+  if (isSlowed) {
+    effectiveMaxSpeed *= 0.42;
+  }
+  if (isStar && isBoosting) {
+    effectiveMaxSpeed = stats.maxSpeed + 15;
+  } else if (isStar) {
+    effectiveMaxSpeed = stats.maxSpeed + 14;
+  } else if (isBoosting) {
+    effectiveMaxSpeed = stats.maxSpeed + 11;
+  }
+  effectiveMaxSpeed = Math.min(ABSOLUTE_MAX_SPEED, effectiveMaxSpeed);
+
+  // Acceleration & Braking with strict speed cap
+  if (isSpinning) {
+    kart.speed *= Math.max(0, 1 - 3.2 * dt);
+    kart.steerAngle = 0;
+  } else {
+    if (input.forward || isBoosting || isStar) {
+      const accelForce = isStar ? stats.accel * 2.4 : isBoosting ? stats.accel * 2.1 : stats.accel;
+      if (kart.speed < effectiveMaxSpeed) {
+        kart.speed = Math.min(effectiveMaxSpeed, kart.speed + accelForce * dt);
+      }
+    } else if (input.backward) {
+      if (kart.speed > 1.5) {
+        kart.speed -= stats.accel * 1.9 * dt;
+      } else {
+        kart.speed -= stats.accel * 0.85 * dt;
+      }
+    } else {
+      kart.speed *= Math.max(0, 1 - 1.8 * dt);
+      if (Math.abs(kart.speed) < 0.1) kart.speed = 0;
+    }
+
+    const minReverse = -stats.maxSpeed * 0.35;
+    if (kart.speed > effectiveMaxSpeed) {
+      kart.speed = Math.max(effectiveMaxSpeed, kart.speed - 24 * dt);
+    } else if (kart.speed < minReverse) {
+      kart.speed = minReverse;
+    }
+    kart.speed = Math.min(ABSOLUTE_MAX_SPEED, kart.speed);
+
+    // Steering (Left = +heading, Right = -heading in Three.js Y-up right-handed coords)
+    let steerInput = 0;
+    if (input.left) steerInput += 1;
+    if (input.right) steerInput -= 1;
+
+    kart.steerAngle = steerInput * 0.42;
+    const speedFactor = Math.min(1, Math.abs(kart.speed) / 8 + 0.25);
+    const reverseFlip = kart.speed < -0.5 ? -1 : 1;
+    const airFactor = kart.grounded ? 1 : 0.48;
+    kart.heading += steerInput * stats.handling * speedFactor * reverseFlip * airFactor * dt;
+  }
+
+  // Jump & Ramp Launch (vy = 11.4 clears 7.6m jump gaps cleanly)
+  if (input.jumpJustPressed && kart.grounded && !isSpinning) {
+    kart.vy = 11.4;
+    kart.grounded = false;
+    kart.jumpSquash = 0.22;
+    events.jumped = true;
+  }
+
+  // Ramp auto-launch when near the lip of a jump ramp
+  if (surface.ramp && kart.grounded && kart.speed > 10) {
+    const r = surface.ramp;
+    const dx = kart.x - r.x;
+    const dz = kart.z - r.z;
+    const cos = Math.cos(r.rotY);
+    const sin = Math.sin(r.rotY);
+    const lz = dx * sin + dz * cos;
+    if (lz > r.length * 0.28) {
+      kart.vy = Math.max(kart.vy, r.launchVy);
+      kart.speed = Math.min(ABSOLUTE_MAX_SPEED, Math.max(kart.speed, stats.maxSpeed + r.boostSpeed));
+      kart.boostTimer = Math.max(kart.boostTimer, 0.75);
+      kart.grounded = false;
+      events.jumped = true;
+      events.boosted = true;
+    }
+  }
+
+  // Horizontal integration
+  const fx = Math.sin(kart.heading);
+  const fz = Math.cos(kart.heading);
+  kart.vx = fx * kart.speed;
+  kart.vz = fz * kart.speed;
+  kart.x += kart.vx * dt;
+  kart.z += kart.vz * dt;
+
+  // Vertical gravity & ground clamp (including jump gap drop & instant rescue!)
+  const wasGrounded = kart.grounded;
+  kart.vy -= GRAVITY * dt;
+  kart.y += kart.vy * dt;
+
+  const newSurface = getSurfaceAt(course, kart.x, kart.z);
+  const floorY = newSurface.groundY;
+
+  if ((newSurface.inGap && kart.y < -0.78) || (!newSurface.inGap && kart.y < -0.45)) {
+    // Fell into a jump gap pit -> rescue right before the pit!
+    const n = course.samples.length;
+    const gap = newSurface.inGap ?? getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
+    const baseIdx = 'startIdx' in gap ? gap.startIdx : gap.idx;
+    const rescueIdx = (baseIdx - 5 + n) % n;
+    const rescueSample = course.samples[rescueIdx];
+    kart.x = rescueSample.x;
+    kart.z = rescueSample.z;
+    kart.y = 1.4;
+    kart.vy = 0;
+    kart.speed = 6;
+    kart.heading = Math.atan2(rescueSample.tx, rescueSample.tz);
+    kart.grounded = false;
+    kart.invulnTimer = 1.8;
+    kart.pitRespawnTimer = 1.1;
+    events.fellInPit = true;
+  } else if (kart.y <= floorY) {
+    kart.y = floorY;
+    if (!wasGrounded && kart.vy < -4) {
+      kart.jumpSquash = 0.18;
+      events.landed = true;
+    }
+    kart.vy = 0;
+    kart.grounded = true;
+  } else {
+    kart.grounded = false;
+  }
+
+  // Building collisions (buildings act directly as corridor walls)
+  const bCol = resolveBuildingCollision(course.id, kart.x, kart.z, KART_RADIUS);
+  if (bCol.hit) {
+    kart.x = bCol.x;
+    kart.z = bCol.z;
+    kart.speed *= 0.72;
+    events.hitObstacle = true;
+  }
+
+  // Track obstacle collisions
+  for (const obs of course.obstacles) {
+    const dx = kart.x - obs.x;
+    const dz = kart.z - obs.z;
+    const minDist = KART_RADIUS + obs.radius;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minDist * minDist && kart.y < obs.height) {
+      const dist = Math.sqrt(d2) || 0.01;
+      const push = minDist - dist;
+      kart.x += (dx / dist) * push;
+      kart.z += (dz / dist) * push;
+      kart.speed *= isStar ? 0.92 : 0.48;
+      events.hitObstacle = true;
+    }
+  }
+
+  // Roadside Guardrail / Wall Containment (yields seamlessly where buildings act as walls)
+  const edgeCheck = getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
+  const s = edgeCheck.sample;
+  const offX = kart.x - s.x;
+  const offZ = kart.z - s.z;
+  const signedLateral = offX * s.nx + offZ * s.nz;
+  const maxAllowedLateral = course.roadHalfWidth + 0.55;
+  if (Math.abs(signedLateral) > maxAllowedLateral && Math.abs(signedLateral) < course.roadHalfWidth + 8 && kart.y < 2.5) {
+    const sign = signedLateral >= 0 ? 1 : -1;
+    const wallX = s.x + s.nx * sign * (course.roadHalfWidth + 1.25);
+    const wallZ = s.z + s.nz * sign * (course.roadHalfWidth + 1.25);
+    // Only apply guardrail if a building isn't already acting as the corridor wall here
+    if (!isNearBuilding(course.id, wallX, wallZ, 2.5)) {
+      const excess = Math.abs(signedLateral) - maxAllowedLateral;
+      kart.x -= s.nx * sign * excess;
+      kart.z -= s.nz * sign * excess;
+      kart.speed *= 0.88;
+      // Gently align heading along track direction when scraping guardrail
+      const trackHeading = Math.atan2(s.tx, s.tz);
+      let diff = trackHeading - kart.heading;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      kart.heading += diff * Math.min(1, 5.5 * dt);
+    }
+  }
+
+  // Outer campus bounds
+  if (kart.x > CAMPUS_BOUND) {
+    kart.x = CAMPUS_BOUND;
+    kart.speed *= 0.7;
+  } else if (kart.x < -CAMPUS_BOUND) {
+    kart.x = -CAMPUS_BOUND;
+    kart.speed *= 0.7;
+  }
+  if (kart.z > CAMPUS_BOUND) {
+    kart.z = CAMPUS_BOUND;
+    kart.speed *= 0.7;
+  } else if (kart.z < -CAMPUS_BOUND) {
+    kart.z = -CAMPUS_BOUND;
+    kart.speed *= 0.7;
+  }
+
+  // Lap & Progress update using accumulated spline steps
+  const afterInfo = getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
+  const n = course.samples.length;
+  let stepDelta = afterInfo.idx - kart.waypointIdx;
+  if (stepDelta > n * 0.5) stepDelta -= n;
+  if (stepDelta < -n * 0.5) stepDelta += n;
+
+  accumulatedSteps += stepDelta;
+  kart.waypointIdx = afterInfo.idx;
+  kart.trackProgress = accumulatedSteps / n;
+  if (kart.trackProgress > kart.maxProgressReached) {
+    kart.maxProgressReached = kart.trackProgress;
+  }
+
+  const computedLap = Math.max(1, Math.min(totalLaps, Math.floor(kart.trackProgress) + 1));
+  if (!kart.finished) {
+    kart.lap = computedLap;
+    if (kart.trackProgress >= totalLaps) {
+      kart.finished = true;
+      kart.finishTimeMs = elapsedMs;
+      events.finished = true;
+    }
+  }
+
+  return { accumulatedSteps, events };
+}
+
+export function resolveKartToKartCollisions(karts: KartState[]): void {
+  const minDist = KART_RADIUS * 2.05;
+  const minDistSq = minDist * minDist;
+
+  for (let i = 0; i < karts.length; i++) {
+    for (let j = i + 1; j < karts.length; j++) {
+      const a = karts[i];
+      const b = karts[j];
+      if (Math.abs(a.y - b.y) > 1.8) continue;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minDistSq) {
+        const dist = Math.sqrt(d2) || 0.01;
+        const overlap = (minDist - dist) * 0.5;
+        const nx = dx / dist;
+        const nz = dz / dist;
+
+        const wA = computeKartStats(a.chassisId, a.tireId).weight;
+        const wB = computeKartStats(b.chassisId, b.tireId).weight;
+        const totalW = wA + wB;
+
+        a.x -= nx * overlap * (wB / totalW) * 2;
+        a.z -= nz * overlap * (wB / totalW) * 2;
+        b.x += nx * overlap * (wA / totalW) * 2;
+        b.z += nz * overlap * (wA / totalW) * 2;
+
+        // Golden Compass star ramming & Chalkboard Shield bump
+        if (a.starTimer > 0 && b.starTimer <= 0 && b.invulnTimer <= 0) {
+          if (b.shieldTimer > 0) {
+            b.shieldTimer = 0;
+            b.invulnTimer = 0.8;
+          } else {
+            b.spinTimer = Math.max(b.spinTimer, 1.3);
+            b.invulnTimer = 1.8;
+            b.speed *= 0.4;
+          }
+        } else if (b.starTimer > 0 && a.starTimer <= 0 && a.invulnTimer <= 0) {
+          if (a.shieldTimer > 0) {
+            a.shieldTimer = 0;
+            a.invulnTimer = 0.8;
+          } else {
+            a.spinTimer = Math.max(a.spinTimer, 1.3);
+            a.invulnTimer = 1.8;
+            a.speed *= 0.4;
+          }
+        } else if (a.shieldTimer > 0 && b.shieldTimer <= 0 && b.invulnTimer <= 0) {
+          b.speed *= 0.72;
+        } else if (b.shieldTimer > 0 && a.shieldTimer <= 0 && a.invulnTimer <= 0) {
+          a.speed *= 0.72;
+        }
+      }
+    }
+  }
+}
+
+export function computeRankings(karts: KartState[]): void {
+  const sorted = [...karts].sort((a, b) => {
+    if (a.finished && b.finished) {
+      return (a.finishTimeMs ?? 0) - (b.finishTimeMs ?? 0);
+    }
+    if (a.finished) return -1;
+    if (b.finished) return 1;
+    return b.trackProgress - a.trackProgress;
+  });
+
+  for (let i = 0; i < sorted.length; i++) {
+    sorted[i].rank = i + 1;
+  }
+}
+
+export function rollRandomItem(rank: number, totalRacers: number, rng = Math.random): ItemType {
+  const r = rng();
+  const isTrailing = totalRacers > 1 && rank >= Math.ceil(totalRacers * 0.6);
+  const isLeader = rank === 1 && totalRacers > 1;
+
+  if (isTrailing) {
+    if (r < 0.24) return 'mushroom';
+    if (r < 0.44) return 'golden_compass';
+    if (r < 0.68) return 'ruler';
+    if (r < 0.84) return 'eraser';
+    if (r < 0.94) return 'chalk_shield';
+    return 'pencil';
+  }
+  if (isLeader) {
+    if (r < 0.26) return 'nerikeshi';
+    if (r < 0.50) return 'pencil';
+    if (r < 0.72) return 'chalk_shield';
+    if (r < 0.88) return 'eraser';
+    return 'mushroom';
+  }
+  // Mid-pack balanced mix of all 7 school items
+  if (r < 0.16) return 'nerikeshi';
+  if (r < 0.34) return 'mushroom';
+  if (r < 0.50) return 'pencil';
+  if (r < 0.66) return 'eraser';
+  if (r < 0.80) return 'ruler';
+  if (r < 0.92) return 'chalk_shield';
+  return 'golden_compass';
+}
+
+export function useKartItem(
+  kart: KartState,
+  throwForward: boolean,
+  idPrefix: string
+): {
+  used: ItemType | null;
+  spawnedHazard?: HazardEntity;
+  spawnedProjectile?: ProjectileEntity;
+} {
+  const item = kart.heldItem;
+  if (!item) return { used: null };
+  kart.heldItem = null;
+
+  const fx = Math.sin(kart.heading);
+  const fz = Math.cos(kart.heading);
+
+  if (item === 'mushroom') {
+    kart.boostTimer = Math.max(kart.boostTimer, 1.8);
+    return { used: 'mushroom' };
+  }
+
+  if (item === 'chalk_shield') {
+    kart.shieldTimer = Math.max(kart.shieldTimer, 7.0);
+    return { used: 'chalk_shield' };
+  }
+
+  if (item === 'golden_compass') {
+    kart.starTimer = Math.max(kart.starTimer, 5.0);
+    kart.slowTimer = 0;
+    kart.spinTimer = 0;
+    return { used: 'golden_compass' };
+  }
+
+  if (item === 'eraser' || item === 'ruler') {
+    const launchSpeed = item === 'ruler' ? Math.max(44, kart.speed + 22) : Math.max(48, kart.speed + 26);
+    return {
+      used: item,
+      spawnedProjectile: {
+        id: `${idPrefix}_${Math.random().toString(36).slice(2, 8)}`,
+        type: item,
+        ownerId: kart.id,
+        x: kart.x + fx * 2.3,
+        y: kart.y + 0.55,
+        z: kart.z + fz * 2.3,
+        vx: fx * launchSpeed,
+        vz: fz * launchSpeed,
+        rotationY: kart.heading,
+        bouncesLeft: item === 'ruler' ? 2 : 1,
+        ttl: item === 'ruler' ? 6.5 : 5.5,
+      },
+    };
+  }
+
+  // 練り消し (nerikeshi) or 鉛筆 (pencil): throw or drop
+  if (throwForward) {
+    const throwSpeed = Math.max(26, kart.speed + 14);
+    return {
+      used: item,
+      spawnedHazard: {
+        id: `${idPrefix}_${Math.random().toString(36).slice(2, 8)}`,
+        type: item,
+        ownerId: kart.id,
+        x: kart.x + fx * 2.1,
+        y: kart.y + 0.8,
+        z: kart.z + fz * 2.1,
+        vx: fx * throwSpeed,
+        vy: 7.5,
+        vz: fz * throwSpeed,
+        rotationY: kart.heading + Math.PI * 0.5,
+        settled: false,
+        ttl: 30,
+      },
+    };
+  } else {
+    return {
+      used: item,
+      spawnedHazard: {
+        id: `${idPrefix}_${Math.random().toString(36).slice(2, 8)}`,
+        type: item,
+        ownerId: kart.id,
+        x: kart.x - fx * 2.2,
+        y: kart.y,
+        z: kart.z - fz * 2.2,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rotationY: kart.heading + Math.PI * 0.5,
+        settled: true,
+        ttl: 35,
+      },
+    };
+  }
+}
+
+export function stepHazardsAndProjectiles(params: {
+  hazards: HazardEntity[];
+  projectiles: ProjectileEntity[];
+  itemBoxes: ItemBoxState[];
+  karts: KartState[];
+  course: CourseDefinition;
+  itemsEnabled: boolean;
+  dt: number;
+}): {
+  hitKartIds: Array<{ kartId: string; effect: 'slow' | 'spin' | 'shield_break'; removedId: string }>;
+  pickedBoxes: Array<{ kartId: string; boxId: string; item: ItemType }>;
+} {
+  const { hazards, projectiles, itemBoxes, karts, course, itemsEnabled, dt } = params;
+  const hitKartIds: Array<{
+    kartId: string;
+    effect: 'slow' | 'spin' | 'shield_break';
+    removedId: string;
+  }> = [];
+  const pickedBoxes: Array<{ kartId: string; boxId: string; item: ItemType }> = [];
+
+  // Step Item Boxes
+  for (const box of itemBoxes) {
+    if (box.respawnTimer > 0) {
+      box.respawnTimer = Math.max(0, box.respawnTimer - dt);
+      continue;
+    }
+    if (!itemsEnabled) continue;
+
+    for (const kart of karts) {
+      if (kart.finished) continue;
+      const dx = kart.x - box.x;
+      const dz = kart.z - box.z;
+      if (dx * dx + dz * dz < 2.2 * 2.2 && Math.abs(kart.y - box.y) < 2.2) {
+        box.respawnTimer = 4.0;
+        if (!kart.heldItem) {
+          const item = rollRandomItem(kart.rank, karts.length);
+          kart.heldItem = item;
+          pickedBoxes.push({ kartId: kart.id, boxId: box.id, item });
+        }
+        break;
+      }
+    }
+  }
+
+  // Step Hazards (練り消し & 鉛筆)
+  for (let i = hazards.length - 1; i >= 0; i--) {
+    const h = hazards[i];
+    h.ttl -= dt;
+    if (h.ttl <= 0) {
+      hazards.splice(i, 1);
+      continue;
+    }
+
+    if (!h.settled) {
+      h.x += h.vx * dt;
+      h.z += h.vz * dt;
+      h.vy -= GRAVITY * dt;
+      h.y += h.vy * dt;
+      const floorY = Math.max(0, getSurfaceAt(course, h.x, h.z).groundY);
+      if (h.y <= floorY) {
+        h.y = floorY;
+        h.vy = 0;
+        h.vx = 0;
+        h.vz = 0;
+        h.settled = true;
+      }
+    }
+
+    let consumed = false;
+    for (const kart of karts) {
+      if (!h.settled && kart.id === h.ownerId) continue;
+      if (kart.invulnTimer > 0) continue;
+      const dx = kart.x - h.x;
+      const dz = kart.z - h.z;
+      const hitR = h.type === 'nerikeshi' ? 1.85 : 1.7;
+      if (dx * dx + dz * dz < hitR * hitR && Math.abs(kart.y - h.y) < 1.5) {
+        if (kart.starTimer > 0) {
+          consumed = true;
+          break;
+        }
+        if (kart.shieldTimer > 0) {
+          kart.shieldTimer = 0;
+          kart.invulnTimer = 0.6;
+          hitKartIds.push({ kartId: kart.id, effect: 'shield_break', removedId: h.id });
+          consumed = true;
+          break;
+        }
+        if (h.type === 'nerikeshi') {
+          kart.slowTimer = Math.max(kart.slowTimer, 2.3);
+          kart.speed *= 0.45;
+          hitKartIds.push({ kartId: kart.id, effect: 'slow', removedId: h.id });
+        } else {
+          kart.spinTimer = Math.max(kart.spinTimer, 1.35);
+          kart.invulnTimer = 1.8;
+          hitKartIds.push({ kartId: kart.id, effect: 'spin', removedId: h.id });
+        }
+        consumed = true;
+        break;
+      }
+    }
+    if (consumed) {
+      hazards.splice(i, 1);
+    }
+  }
+
+  // Step Projectiles (消しゴム & 三角定規)
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    p.ttl -= dt;
+    if (p.ttl <= 0) {
+      projectiles.splice(i, 1);
+      continue;
+    }
+
+    // Gentle homing toward nearest rival ahead for 三角定規 (ruler)
+    if (p.type === 'ruler') {
+      const pSpeed = Math.hypot(p.vx, p.vz) || 44;
+      const dirX = p.vx / pSpeed;
+      const dirZ = p.vz / pSpeed;
+      let bestTarget: KartState | null = null;
+      let bestDist = 36;
+      for (const k of karts) {
+        if (k.id === p.ownerId || k.finished) continue;
+        const dx = k.x - p.x;
+        const dz = k.z - p.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < bestDist && dist > 1) {
+          const dot = (dx / dist) * dirX + (dz / dist) * dirZ;
+          if (dot > 0.2) {
+            bestDist = dist;
+            bestTarget = k;
+          }
+        }
+      }
+      if (bestTarget) {
+        const wantAngle = Math.atan2(bestTarget.x - p.x, bestTarget.z - p.z);
+        const curAngle = Math.atan2(p.vx, p.vz);
+        let diff = wantAngle - curAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = 2.6 * dt;
+        const nextAngle = curAngle + Math.max(-maxTurn, Math.min(maxTurn, diff));
+        p.vx = Math.sin(nextAngle) * pSpeed;
+        p.vz = Math.cos(nextAngle) * pSpeed;
+      }
+    }
+
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    p.y = Math.max(0, getSurfaceAt(course, p.x, p.z).groundY) + 0.55;
+    p.rotationY += (p.type === 'ruler' ? 14 : 8) * dt;
+
+    // Bounce off buildings
+    const bCol = resolveBuildingCollision(course.id, p.x, p.z, 0.75);
+    if (bCol.hit) {
+      if (p.bouncesLeft > 0) {
+        p.bouncesLeft -= 1;
+        const nx = bCol.x - p.x;
+        const nz = bCol.z - p.z;
+        const nLen = Math.hypot(nx, nz) || 1;
+        const unx = nx / nLen;
+        const unz = nz / nLen;
+        const dot = p.vx * unx + p.vz * unz;
+        p.vx -= 2 * dot * unx;
+        p.vz -= 2 * dot * unz;
+        p.x = bCol.x;
+        p.z = bCol.z;
+      } else {
+        projectiles.splice(i, 1);
+        continue;
+      }
+    }
+
+    let hit = false;
+    for (const kart of karts) {
+      if (kart.id === p.ownerId && p.ttl > 5.1) continue;
+      if (kart.invulnTimer > 0) continue;
+      const dx = kart.x - p.x;
+      const dz = kart.z - p.z;
+      if (dx * dx + dz * dz < 1.9 * 1.9 && Math.abs(kart.y - (p.y - 0.55)) < 1.6) {
+        if (kart.starTimer > 0) {
+          hit = true;
+          break;
+        }
+        if (kart.shieldTimer > 0) {
+          kart.shieldTimer = 0;
+          kart.invulnTimer = 0.6;
+          hitKartIds.push({ kartId: kart.id, effect: 'shield_break', removedId: p.id });
+          hit = true;
+          break;
+        }
+        kart.spinTimer = Math.max(kart.spinTimer, 1.45);
+        kart.invulnTimer = 1.9;
+        kart.speed *= 0.35;
+        hitKartIds.push({ kartId: kart.id, effect: 'spin', removedId: p.id });
+        hit = true;
+        break;
+      }
+    }
+    if (hit) {
+      projectiles.splice(i, 1);
+    }
+  }
+
+  return { hitKartIds, pickedBoxes };
+}
+
+export function computeCpuInput(
+  kart: KartState,
+  course: CourseDefinition,
+  difficulty: CpuDifficulty,
+  karts: KartState[],
+  cpuIndex: number
+): { input: InputState; throwForward: boolean } {
+  const n = course.samples.length;
+  const lookAheadSteps = difficulty === 'hard' ? 8 : difficulty === 'normal' ? 10 : 12;
+  const targetIdx = (kart.waypointIdx + lookAheadSteps) % n;
+  const target = course.samples[targetIdx];
+
+  const laneOffset = ((cpuIndex % 3) - 1) * 2.3;
+  const tx = target.x + target.nx * laneOffset;
+  const tz = target.z + target.nz * laneOffset;
+
+  const desiredHeading = Math.atan2(tx - kart.x, tz - kart.z);
+  let angleDiff = desiredHeading - kart.heading;
+  while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+  while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+  const deadzone = 0.08;
+  const speedScale = difficulty === 'hard' ? 1.0 : difficulty === 'normal' ? 0.92 : 0.82;
+  const shouldThrottle = kart.speed < computeKartStats(kart.chassisId, kart.tireId).maxSpeed * speedScale;
+
+  // Jump over approaching road gaps!
+  let jumpJustPressed = false;
+  if (kart.grounded && kart.speed > 13) {
+    for (let ahead = 2; ahead <= 6; ahead++) {
+      const checkIdx = (kart.waypointIdx + ahead) % n;
+      if (isSampleInGap(course, checkIdx)) {
+        const jumpProb = difficulty === 'hard' ? 0.98 : difficulty === 'normal' ? 0.85 : 0.65;
+        if (Math.random() < jumpProb) {
+          jumpJustPressed = true;
+        }
+        break;
+      }
+    }
+  }
+
+  // Use held item tactically (all 7 items)
+  let itemJustPressed = false;
+  let throwForward = false;
+  if (kart.heldItem) {
+    if (kart.heldItem === 'mushroom' || kart.heldItem === 'golden_compass') {
+      if (Math.abs(angleDiff) < 0.35) itemJustPressed = true;
+    } else if (kart.heldItem === 'chalk_shield') {
+      itemJustPressed = kart.shieldTimer <= 0;
+    } else if (kart.heldItem === 'eraser' || kart.heldItem === 'ruler') {
+      const fx = Math.sin(kart.heading);
+      const fz = Math.cos(kart.heading);
+      for (const other of karts) {
+        if (other.id === kart.id || other.finished) continue;
+        const dx = other.x - kart.x;
+        const dz = other.z - kart.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 32 && (dx * fx + dz * fz) / (dist || 1) > 0.8) {
+          itemJustPressed = true;
+          throwForward = true;
+          break;
+        }
+      }
+    } else {
+      itemJustPressed = Math.random() < 0.03;
+      throwForward = false;
+    }
+  }
+
+  return {
+    input: {
+      forward: shouldThrottle,
+      backward: false,
+      left: angleDiff > deadzone,
+      right: angleDiff < -deadzone,
+      jumpJustPressed,
+      itemJustPressed,
+    },
+    throwForward,
+  };
+}
+
+export function getItemDisplayMeta(item: ItemType | null) {
+  return item ? ITEM_METADATA[item] : null;
+}
