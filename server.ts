@@ -13,6 +13,13 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 type CpuDifficulty = 'easy' | 'normal' | 'hard';
 
+interface AheadObstacleTelemetry {
+  kind: string;
+  distAhead: number;
+  lateralOffset: number;
+  radius: number;
+}
+
 interface CpuTelemetry {
   id: string;
   name: string;
@@ -25,6 +32,8 @@ interface CpuTelemetry {
   nearestGapDist: number;
   aheadRivalDist: number;
   behindRivalDist: number;
+  aheadObstacles?: AheadObstacleTelemetry[];
+  recommendedSafeLaneBias?: number;
 }
 
 interface CpuStrategyRequestBody {
@@ -143,14 +152,16 @@ async function startServer() {
     try {
       const requestConfig = {
         systemInstruction:
-          `You are the real-time race strategist for 3D kart racing CPU drivers on the Shibaura Kashiwa campus circuit. ` +
+          `You are the real-time race strategist for 3D kart racing CPU drivers on campus circuits. ` +
           `All racers share identical speed and acceleration rules (always output speedScale = 1.0). ` +
           `Difficulty="${difficulty}" ONLY changes driving technique: ${bounds.profileDesc} ` +
+          `Each CPU telemetry includes "aheadObstacles" (forward static obstacles/hazards with distAhead in meters and lateralOffset from centerline) and "recommendedSafeLaneBias". ` +
+          `When "aheadObstacles" is non-empty, ALWAYS steer "laneBias" onto the clear safe side away from obstacles/hazards (near recommendedSafeLaneBias, avoiding obstacles' lateralOffset) and use a tag like "障害物回避" or "危険回避". ` +
           `Output one directive per input CPU matching its exact "id". ` +
           `Set speedScale to 1.0, lookAheadSteps integer in [6, 14], ` +
-          `laneBias in [-4.5, 4.5] (meters left/right of centerline to clip apexes, slipstream, or avoid crowds), ` +
+          `laneBias in [-5.5, 5.5] (meters left/right of centerline to avoid aheadObstacles, clip apexes, or slipstream), ` +
           `itemAggression in [${bounds.minAgg}, ${bounds.maxAgg}], gapJumpConfidence in [${bounds.minJump}, ${bounds.maxJump}] (controls ramp jump-trick & pit jump timing), ` +
-          `and tacticLabel as a concise Japanese tactical tag (4-10 chars, e.g. イン攻め, ジャンプ加速狙い, アイテム狙撃).`,
+          `and tacticLabel as a concise Japanese tactical tag (4-10 chars, e.g. 障害物回避, イン攻め, ジャンプ加速狙い, アイテム狙撃).`,
         thinkingConfig: { thinkingLevel: bounds.thinkingLevel },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -218,7 +229,7 @@ async function startServer() {
           id: cpu.id,
           speedScale: 1.0,
           lookAheadSteps: Math.round(clamp(match?.lookAheadSteps ?? (difficulty === 'hard' ? 7 : difficulty === 'easy' ? 13 : 9), 6, 14)),
-          laneBias: clamp(match?.laneBias ?? 0, -4.5, 4.5),
+          laneBias: clamp(match?.laneBias ?? (cpu.recommendedSafeLaneBias ?? 0), -5.5, 5.5),
           itemAggression: clamp(match?.itemAggression ?? (bounds.minAgg + bounds.maxAgg) * 0.5, bounds.minAgg, bounds.maxAgg),
           gapJumpConfidence: clamp(match?.gapJumpConfidence ?? (bounds.minJump + bounds.maxJump) * 0.5, bounds.minJump, bounds.maxJump),
           tacticLabel: (match?.tacticLabel || '標準走行').slice(0, 14),

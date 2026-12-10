@@ -376,6 +376,7 @@ export default function App() {
           lobbyPlayers={lobbyPlayers}
           localPlayerId={localPlayerId}
           bindings={gameSettings.bindings}
+          steerSensitivity={gameSettings.steerSensitivity}
           quality={gameSettings.quality}
           peerManager={peerManagerRef.current}
           onHudUpdate={setHud}

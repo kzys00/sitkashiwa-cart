@@ -323,7 +323,7 @@ const SENSHU_CAMPUS_POINTS: Vec2[] = [
   { x: -8, z: 68 },    // Exit front courtyard back to Start straight!
 ];
 
-// Fix 9号館 pass-through alignment: entry (-20, -177) -> center (-6, -146) -> exit (+8, -115) -> loop around 5号館
+// Fix 9号館 pass-through alignment & smooth tight corners
 const SENSHU_CAMPUS_ALIGNED_POINTS: Vec2[] = [
   { x: 10, z: 112 },   // Start / Finish along 11号トラック東縁
   { x: 74, z: 90 },    // Front of 1号館 (north of 正門)
@@ -333,17 +333,21 @@ const SENSHU_CAMPUS_ALIGNED_POINTS: Vec2[] = [
   { x: 242, z: -64 },  // Wide curve behind 6号館 & 4号館
   { x: 238, z: -140 }, // Outside north-east corner of 4号館
   { x: 132, z: -188 }, // North curve behind 4号館 & 5号館
-  { x: 32, z: -196 },  // Approach 9号館 north entrance
+  { x: 26, z: -218 },  // Wide entry arc behind 9号館
+  { x: -26, z: -220 }, // Broad sweep north-west of 9号館
+  { x: -34, z: -202 }, // Align straight with 9号館 north entrance axis
   { x: -20, z: -177 }, // Align 9号館 NW entry door
   { x: -6, z: -146 },  // Straight THROUGH 9号館 総合体育館 center!
   { x: 8, z: -115 },   // Exit 9号館 SE door!
   { x: 24, z: -76 },   // Between 2号館 & 5号館 (under skybridge)
   { x: 64, z: -44 },   // Central Courtyard by 3号館
-  { x: 94, z: -10 },   // Beside 7号館円形ドーム
+  { x: 92, z: -18 },   // Wide sweep beside 7号館円形ドーム
+  { x: 82, z: 8 },     // Smooth turn past 7号館円形ドーム
   { x: 36, z: 14 },    // Between 1号館 & 2号館
   { x: -24, z: 14 },   // Along 2号館 front plaza
   { x: -58, z: -20 },  // Clear west end of 2号館
-  { x: -94, z: -64 },  // Between 10号館 & 12号テニスコート
+  { x: -96, z: -62 },  // Between 10号館 & 12号テニスコート
+  { x: -122, z: -44 }, // Smooth bend onto 11号赤トラック西側
   { x: -124, z: 12 },  // Onto 11号赤トラック西側ストレート
   { x: -88, z: 98 },   // Curve back onto Start straight!
 ];
@@ -364,8 +368,9 @@ const SENSHU_CROSS_POINTS: Vec2[] = [
   { x: -136, z: -132 }, // Outside 12号テニスコート
   { x: -148, z: -44 }, // Dive straight into 11号グリーン芝サッカー場!
   { x: -92, z: 26 },   // Center circle of 11号サッカー場!
-  { x: -56, z: 72 },   // Diagonal sprint across 11号芝グラウンド
-  { x: -106, z: 116 }, // South curve of 400m赤トラック
+  { x: -60, z: 74 },   // Diagonal sprint across 11号芝グラウンド
+  { x: -108, z: 112 }, // South curve of 400m赤トラック
+  { x: -96, z: 144 },  // Smooth merge onto Start straight
 ];
 
 // ===========================================================================
@@ -375,10 +380,11 @@ const OX = ULTRA_SENSHU_OFFSET.x; // 510
 const ULTRA_GRAND_POINTS: Vec2[] = [
   // 1. Start inside 芝柏 Special Campus Course
   { x: -94, z: 118 },
-  { x: -10, z: 118 },
-  { x: -12, z: 44 },   // Up between 中央棟 & ホール棟
-  { x: 26, z: 42 },    // Clear east of 家庭科室 & 中央棟
-  { x: 26, z: -6 },    // Through courtyard corridor west of 高校棟
+  { x: -24, z: 118 },
+  { x: -16, z: 74 },   // Between ホール棟 & 家庭科室
+  { x: -6, z: 44 },    // Smooth approach past 中央棟東
+  { x: 20, z: 22 },    // Clear east of 中央棟 & north of 家庭科室
+  { x: 24, z: -8 },    // Through courtyard corridor west of 高校棟
   { x: 8, z: -32 },    // Clear between 中央棟 & 交流館
   { x: -6, z: -96 },   // Between カフェテリア & 交流館
   { x: 14, z: -154 },  // Sweep onto 第1グラウンド edge north of 大体育館
@@ -386,30 +392,35 @@ const ULTRA_GRAND_POINTS: Vec2[] = [
   { x: 184, z: -94 },  // Exit 芝柏 North-East perimeter!
   // 2. Winding Scenic Inter-Campus Curved Highway (Northern S-Curves)
   { x: 255, z: -88 },
-  { x: 332, z: -36 },
-  { x: 396, z: -126 }, // Sweeping S-curve!
-  { x: 452, z: -174 },
+  { x: 332, z: -56 },
+  { x: 392, z: -154 }, // Sweeping S-curve!
+  { x: 424, z: -228 }, // Wide north-west swing aligning with 専松9号館軸
   // 3. Arrive at 専松 & Run Senshu Special Course!
-  { x: OX - 34, z: -206 }, // Align straight with 専松9号館北入口軸
+  { x: OX - 42, z: -226 }, // Straight entry toward 専松9号館北入口軸
   { x: OX - 20, z: -177 }, // Align 9号館 NW entry
   { x: OX - 6, z: -146 },  // Blast straight through 9号館 総合体育館!
   { x: OX + 8, z: -115 },  // Exit 9号館 SE
   { x: OX + 24, z: -76 },  // Between 2号館 & 5号館
   { x: OX + 64, z: -44 },  // Central Courtyard by 3号館
-  { x: OX + 94, z: -10 },  // Beside 7号館円形ドーム!
+  { x: OX + 92, z: -18 },  // Beside 7号館円形ドーム
+  { x: OX + 82, z: 8 },    // Smooth turn around 7号館円形ドーム
   { x: OX + 36, z: 14 },   // Between 1号館 & 2号館
   { x: OX - 24, z: 14 },   // Along 2号館 front plaza
   { x: OX - 58, z: -20 },  // Clear west end of 2号館
-  { x: OX - 94, z: -64 },  // Between 10号館 & テニスコート
-  { x: OX - 124, z: 12 },  // Sweep onto 11号グリーン芝サッカー場 & 400m赤トラック!
-  { x: OX - 54, z: 112 },  // Cross 11号トラック南
+  { x: OX - 96, z: -62 },  // Between 10号館 & テニスコート
+  { x: OX - 122, z: -44 }, // Smooth bend onto 11号トラック!
+  { x: OX - 124, z: 12 },  // Sweep down 11号グリーン芝サッカー場 & 400m赤トラック!
+  { x: OX - 58, z: 114 },  // Cross 11号トラック南
   // 4. Return via a DIFFERENT Southern Curved Highway back to 芝柏 Goal!
   { x: OX - 20, z: 212 },
   { x: 382, z: 248 },
   { x: 282, z: 186 },
   { x: 178, z: 224 },  // Sweeping south-east curve approaching 芝柏 第2グラウンド
-  { x: 64, z: 162 },   // Across 芝柏 第2グラウンド!
-  { x: -162, z: 146 }, // Wide parking curve back onto 芝柏 Start/Finish straight!
+  { x: 64, z: 204 },   // Smooth sweep south of 芝柏 第2グラウンド
+  { x: -64, z: 208 },  // Across 第3グラウンド north edge
+  { x: -164, z: 192 }, // Wide sweeping final bend
+  { x: -194, z: 146 }, // Smooth entry corner back to Start/Finish straight!
+  { x: -156, z: 118 }, // Straighten cleanly onto Start/Finish straight!
 ];
 
 function createCourse(params: {
@@ -596,7 +607,7 @@ export const COURSES: Record<CourseId, CourseDefinition> = {
     subtitle: '芝柏特別ルート→S字連絡高速→専松特別ルート→別路帰還の超ロング決戦！',
     roadHalfWidth: 9.6,
     controlPoints: ULTRA_GRAND_POINTS,
-    samplesPerSeg: 16,
+    samplesPerSeg: 22,
     gapFracs: [0.30, 0.58, 0.82],
     extraRamps: [
       { frac: 0.14, lateral: 0 },
@@ -720,6 +731,7 @@ export function getBuildingColliders(courseId: CourseId): Array<{
   halfW: number;
   halfD: number;
   rotY: number;
+  isCircle?: boolean;
 }> {
   const { buildings } = getCampusDataForCourse(courseId);
 
@@ -730,6 +742,7 @@ export function getBuildingColliders(courseId: CourseId): Array<{
     halfW: number;
     halfD: number;
     rotY: number;
+    isCircle?: boolean;
   }> = [];
 
   for (const b of buildings) {
@@ -760,6 +773,16 @@ export function getBuildingColliders(courseId: CourseId): Array<{
           rotY: b.rotY,
         });
       }
+    } else if (b.style === 'dome') {
+      boxes.push({
+        id: b.id,
+        x: b.x,
+        z: b.z,
+        halfW: b.width * 0.48,
+        halfD: b.depth * 0.48,
+        rotY: 0,
+        isCircle: true,
+      });
     } else {
       boxes.push({
         id: b.id,
@@ -786,6 +809,20 @@ export function resolveBuildingCollision(
   let hit = false;
 
   for (const box of colliders) {
+    if (box.isCircle) {
+      const dx = px - box.x;
+      const dz = pz - box.z;
+      const minD = box.halfW + radius;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD * minD) {
+        hit = true;
+        const d = Math.sqrt(d2) || 0.01;
+        px = box.x + (dx / d) * minD;
+        pz = box.z + (dz / d) * minD;
+      }
+      continue;
+    }
+
     const dx = px - box.x;
     const dz = pz - box.z;
     const cos = Math.cos(box.rotY);

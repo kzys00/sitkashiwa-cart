@@ -20,7 +20,7 @@ import {
   getLiveryNumberTexture,
   getTireTreadTexture,
 } from './textures';
-import { type CourseDefinition, isNearBuilding, isSampleInGap } from './tracks';
+import { type CourseDefinition, getNearestTrackInfo, isNearBuilding, isSampleInGap } from './tracks';
 import type { ChassisId, TireId } from './types';
 
 export function detectSoftwareWebGL(): boolean {
@@ -1181,18 +1181,20 @@ export function buildCampusAndTrackScene(
     worldGroup.add(gGroup);
   }
 
-  // Roadside Guardrail Fences (automatically omitted right next to buildings & gaps!)
+  // Roadside Guardrail Fences (continuous along all non-pit, non-building edges)
   const fenceSegs: Array<{ x: number; z: number; rotY: number; len: number }> = [];
-  const stepStride = 4;
+  const stepStride = 2;
   const nSamples = course.samples.length;
   for (let i = 0; i < nSamples; i += stepStride) {
-    if (isSampleInGap(course, i) || isSampleInGap(course, (i + stepStride) % nSamples)) continue;
+    const nextIdx = (i + stepStride) % nSamples;
+    if (isSampleInGap(course, i) && isSampleInGap(course, nextIdx)) continue;
     const s1 = course.samples[i];
-    const s2 = course.samples[(i + stepStride) % nSamples];
+    const s2 = course.samples[nextIdx];
     for (const side of [-1, 1]) {
       const mx = (s1.x + s2.x) * 0.5 + (s1.nx + s2.nx) * 0.5 * side * (course.roadHalfWidth + 1.15);
       const mz = (s1.z + s2.z) * 0.5 + (s1.nz + s2.nz) * 0.5 * side * (course.roadHalfWidth + 1.15);
-      if (isNearBuilding(course.id, mx, mz, 2.7)) continue;
+      if (isNearBuilding(course.id, mx, mz, 1.05)) continue;
+      if (getNearestTrackInfo(course, mx, mz, i).dist < course.roadHalfWidth - 0.15) continue;
       const dx =
         s2.x +
         s2.nx * side * (course.roadHalfWidth + 1.15) -
@@ -1202,7 +1204,7 @@ export function buildCampusAndTrackScene(
         s2.nz * side * (course.roadHalfWidth + 1.15) -
         (s1.z + s1.nz * side * (course.roadHalfWidth + 1.15));
       const segLen = Math.hypot(dx, dz);
-      if (segLen > 0.5 && segLen < 24) {
+      if (segLen > 0.2 && segLen < 80) {
         fenceSegs.push({ x: mx, z: mz, rotY: Math.atan2(dx, dz), len: segLen + 0.35 });
       }
     }
@@ -1216,6 +1218,8 @@ export function buildCampusAndTrackScene(
 
     const railsInst = new THREE.InstancedMesh(railGeo, railMat, fenceSegs.length);
     const postsInst = new THREE.InstancedMesh(postGeo, postMat, fenceSegs.length);
+    railsInst.frustumCulled = false;
+    postsInst.frustumCulled = false;
 
     fenceSegs.forEach((seg, idx) => {
       dummy.position.set(seg.x, 0.72, seg.z);
@@ -1441,6 +1445,12 @@ export function buildCampusAndTrackScene(
       wallLow.position.set(0, 1.1, -13);
       const wallLow2 = wallLow.clone();
       wallLow2.position.z = 13;
+      const gateBarrier = new THREE.Mesh(unitBoxGeo, trimMat);
+      gateBarrier.scale.set(0.7, 2.0, 15.5);
+      gateBarrier.position.set(0, 1.0, 0);
+      const gateArch = new THREE.Mesh(unitBoxGeo, roofMat);
+      gateArch.scale.set(1.6, 0.85, 19.6);
+      gateArch.position.set(0, 5.4, 0);
       const isSenshuGate = b.id === 'senshu_gate';
       const gateSign = new THREE.Mesh(
         trackDisposable(new THREE.BoxGeometry(0.4, 1.5, 9)),
@@ -1457,8 +1467,8 @@ export function buildCampusAndTrackScene(
           })
         )
       );
-      gateSign.position.set(0, 4.4, -8.5);
-      bGroup.add(p1, p2, wallLow, wallLow2, gateSign);
+      gateSign.position.set(0, 4.2, 0);
+      bGroup.add(p1, p2, wallLow, wallLow2, gateBarrier, gateArch, gateSign);
     } else if (b.style === 'bus_stop') {
       const shelter = new THREE.Mesh(unitBoxGeo, glassMat);
       shelter.scale.set(4.5, 3.6, 12);

@@ -68,6 +68,7 @@ export interface GameSettings {
   bindings: KeyBindings;
   muted: boolean;
   quality: QualityMode;
+  steerSensitivity: number; // 0.6..1.6 steering turn responsiveness multiplier
 }
 
 export interface KartStats {

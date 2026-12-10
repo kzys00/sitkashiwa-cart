@@ -17,7 +17,7 @@ import {
   stepSlipstream,
   useKartItem,
 } from './physics';
-import { COURSES, getStartingGridSlot } from './tracks';
+import { COURSES, getNearestTrackInfo, getStartingGridSlot } from './tracks';
 import type { CpuAiDirective, HazardEntity, InputState, ItemBoxState, ProjectileEntity } from './types';
 
 const IDLE_INPUT: InputState = {
@@ -458,3 +458,209 @@ test('computeRankings and computeCpuInput keep equal speed across CPU difficulti
   const dNeg = computeCpuInput(k1, course, 'hard', [k1], 0, { ...directive, laneBias: -4.5 });
   assert.ok((dPos.input.left && dNeg.input.right) || (dPos.input.right && dNeg.input.left));
 });
+
+test('steerSensitivity scales player turning rate and cpuBaselineStats enforces exact speed parity', () => {
+  const course = COURSES.outer;
+  const s0 = course.samples[10];
+  const heading0 = Math.atan2(s0.tx, s0.tz);
+
+  const lowSens = createInitialKartState({
+    id: 'low',
+    name: 'Low',
+    color: '#EF4444',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: false,
+    isLocal: true,
+    spawnX: s0.x,
+    spawnZ: s0.z,
+    spawnHeading: heading0,
+    course,
+  });
+  const highSens = createInitialKartState({
+    id: 'high',
+    name: 'High',
+    color: '#2563EB',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: false,
+    isLocal: true,
+    spawnX: s0.x,
+    spawnZ: s0.z,
+    spawnHeading: heading0,
+    course,
+  });
+  lowSens.kart.speed = 24;
+  highSens.kart.speed = 24;
+
+  for (let i = 0; i < 6; i++) {
+    stepKartPhysics(
+      lowSens.kart,
+      lowSens.accumulatedSteps,
+      { ...IDLE_INPUT, forward: true, left: true },
+      course,
+      3,
+      i * 30,
+      0.03,
+      true,
+      { steerSensitivity: 0.65 }
+    );
+    stepKartPhysics(
+      highSens.kart,
+      highSens.accumulatedSteps,
+      { ...IDLE_INPUT, forward: true, left: true },
+      course,
+      3,
+      i * 30,
+      0.03,
+      true,
+      { steerSensitivity: 1.55 }
+    );
+  }
+  assert.ok(
+    highSens.kart.heading - heading0 > (lowSens.kart.heading - heading0) * 1.8,
+    'Higher steerSensitivity yields sharper turning angle'
+  );
+
+  // CPU wearing fast Senshu wing + slick parts must still cap to player baseline speed
+  const baseline = computeKartStats('standard', 'normal');
+  const cpuFastParts = createInitialKartState({
+    id: 'cpu_fast',
+    name: 'FastCPU',
+    color: '#10B981',
+    chassisId: 'matsudo_wing',
+    tireId: 'track_slick',
+    isCpu: true,
+    isLocal: false,
+    spawnX: s0.x,
+    spawnZ: s0.z,
+    spawnHeading: heading0,
+    course,
+  });
+
+  let cpuSteps = cpuFastParts.accumulatedSteps;
+  for (let i = 0; i < 120; i++) {
+    const res = stepKartPhysics(
+      cpuFastParts.kart,
+      cpuSteps,
+      { ...IDLE_INPUT, forward: true },
+      course,
+      3,
+      i * 50,
+      0.05,
+      true,
+      {
+        cpuBaselineStats: {
+          maxSpeed: baseline.maxSpeed,
+          accel: baseline.accel,
+          offroadGrip: baseline.offroadGrip,
+        },
+      }
+    );
+    cpuSteps = res.accumulatedSteps;
+  }
+
+  assert.ok(
+    cpuFastParts.kart.speed <= baseline.maxSpeed + 0.05,
+    `CPU speed (${cpuFastParts.kart.speed.toFixed(2)}) must never exceed player baseline (${baseline.maxSpeed})`
+  );
+
+  // Slipstream must not charge while already boosting
+  cpuFastParts.kart.boostTimer = 1.0;
+  cpuFastParts.kart.slipstreamCharge = 0.5;
+  stepSlipstream([lowSens.kart, cpuFastParts.kart], 0.5, true, {
+    maxSpeed: baseline.maxSpeed,
+    accel: baseline.accel,
+    offroadGrip: baseline.offroadGrip,
+  });
+  assert.ok(cpuFastParts.kart.slipstreamCharge < 0.5, 'Slipstream should not chain-charge during active boost');
+});
+
+test('CPU detects upcoming track obstacles and placed hazards and steers cleanly around them', () => {
+  const course = COURSES.senshu_oval;
+  const obs = course.obstacles[0];
+  const obsInfo = getNearestTrackInfo(course, obs.x, obs.z);
+  const n = course.samples.length;
+  const aheadSample = course.samples[(obsInfo.idx - 10 + n) % n];
+  const obsLat =
+    (obs.x - obsInfo.sample.x) * obsInfo.sample.nx + (obs.z - obsInfo.sample.z) * obsInfo.sample.nz;
+
+  // Spawn CPU aligned directly toward the obstacle's lateral lane
+  const cpuObs = createInitialKartState({
+    id: 'cpu_obs',
+    name: 'ObstacleAvoider',
+    color: '#F59E0B',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: true,
+    isLocal: false,
+    spawnX: aheadSample.x + aheadSample.nx * obsLat,
+    spawnZ: aheadSample.z + aheadSample.nz * obsLat,
+    spawnHeading: Math.atan2(aheadSample.tx, aheadSample.tz),
+    course,
+  }).kart;
+  cpuObs.speed = 25;
+
+  const obsDecision = computeCpuInput(
+    cpuObs,
+    course,
+    'normal',
+    [cpuObs],
+    1,
+    {
+      id: 'cpu_obs',
+      speedScale: 1,
+      lookAheadSteps: 9,
+      laneBias: obsLat,
+      itemAggression: 0.7,
+      gapJumpConfidence: 0.8,
+      tacticLabel: '標準',
+    },
+    []
+  );
+  assert.ok(
+    obsDecision.input.left || obsDecision.input.right,
+    'CPU must actively steer left or right to dodge an obstacle directly ahead'
+  );
+
+  // Also test placed nerikeshi hazard directly 10m ahead on a clear straight
+  const clearSample = course.samples[15];
+  const fx = Math.sin(Math.atan2(clearSample.tx, clearSample.tz));
+  const fz = Math.cos(Math.atan2(clearSample.tx, clearSample.tz));
+  const cpuHaz = createInitialKartState({
+    id: 'cpu_haz',
+    name: 'HazardAvoider',
+    color: '#8B5CF6',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: true,
+    isLocal: false,
+    spawnX: clearSample.x,
+    spawnZ: clearSample.z,
+    spawnHeading: Math.atan2(clearSample.tx, clearSample.tz),
+    course,
+  }).kart;
+  cpuHaz.speed = 25;
+
+  const hazard: HazardEntity = {
+    id: 'haz_ahead',
+    type: 'nerikeshi',
+    ownerId: 'p1',
+    x: clearSample.x + fx * 10,
+    y: 0,
+    z: clearSample.z + fz * 10,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rotationY: 0,
+    settled: true,
+    ttl: 20,
+  };
+
+  const hazDecision = computeCpuInput(cpuHaz, course, 'hard', [cpuHaz], 1, undefined, [hazard]);
+  assert.ok(
+    hazDecision.input.left || hazDecision.input.right,
+    'CPU must steer away from a placed nerikeshi hazard directly ahead'
+  );
+});
+

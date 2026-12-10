@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
-import { DEFAULT_KEY_BINDINGS, formatKeyCode } from '../game/catalog';
+import { DEFAULT_KEY_BINDINGS, DEFAULT_STEER_SENSITIVITY, formatKeyCode } from '../game/catalog';
 import type { GameSettings, KeyBindings } from '../game/types';
 
 interface SettingsModalProps {
@@ -22,6 +22,7 @@ export function SettingsModal({ settings, onSave, onClose }: SettingsModalProps)
     bindings: { ...settings.bindings },
     muted: settings.muted,
     quality: settings.quality,
+    steerSensitivity: settings.steerSensitivity ?? DEFAULT_STEER_SENSITIVITY,
   }));
   const [listeningField, setListeningField] = useState<keyof KeyBindings | null>(null);
 
@@ -95,6 +96,61 @@ export function SettingsModal({ settings, onSave, onClose }: SettingsModalProps)
           })}
         </div>
 
+        <div className="px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label htmlFor="steer-sensitivity-range" className="text-sm font-bold text-white block">
+                左右ハンドルの曲がり具合
+              </label>
+              <div className="text-xs text-slate-400">左右キーを押したときの旋回スピードを調整</div>
+            </div>
+            <span className="font-mono text-sm font-black text-amber-400 tabular-nums">
+              {Math.round(draft.steerSensitivity * 100)}%
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-slate-400 shrink-0">ゆるやか</span>
+            <input
+              id="steer-sensitivity-range"
+              type="range"
+              min={0.6}
+              max={1.6}
+              step={0.05}
+              value={draft.steerSensitivity}
+              onChange={(e) =>
+                setDraft((p) => ({
+                  ...p,
+                  steerSensitivity: Math.max(0.6, Math.min(1.6, Number(e.target.value) || 1.0)),
+                }))
+              }
+              className="w-full accent-amber-400 cursor-pointer"
+            />
+            <span className="text-[11px] text-slate-400 shrink-0">クイック</span>
+          </div>
+          <div className="flex items-center justify-end gap-1.5">
+            {(
+              [
+                { label: '弱め (75%)', val: 0.75 },
+                { label: '標準 (100%)', val: 1.0 },
+                { label: 'クイック (135%)', val: 1.35 },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.val}
+                type="button"
+                onClick={() => setDraft((p) => ({ ...p, steerSensitivity: preset.val }))}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer ${
+                  Math.abs(draft.steerSensitivity - preset.val) < 0.02
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800">
           <div>
             <div className="text-sm font-bold text-white">描画パフォーマンス</div>
@@ -144,7 +200,11 @@ export function SettingsModal({ settings, onSave, onClose }: SettingsModalProps)
           <button
             type="button"
             onClick={() =>
-              setDraft((p) => ({ ...p, bindings: { ...DEFAULT_KEY_BINDINGS } }))
+              setDraft((p) => ({
+                ...p,
+                bindings: { ...DEFAULT_KEY_BINDINGS },
+                steerSensitivity: DEFAULT_STEER_SENSITIVITY,
+              }))
             }
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
           >

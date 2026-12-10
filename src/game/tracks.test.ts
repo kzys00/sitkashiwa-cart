@@ -81,3 +81,49 @@ test('starting grid slots spawn up to 8 racers on road without hitting buildings
     }
   }
 });
+
+test('all 7 courses render ribbon edges cleanly without self-intersecting folds or fences inside road', () => {
+  for (const id of ALL_COURSES) {
+    const course = COURSES[id];
+    const n = course.samples.length;
+    const hw = course.roadHalfWidth;
+    let leftFolds = 0;
+    let rightFolds = 0;
+    let fenceOnRoad = 0;
+
+    for (let i = 0; i < n; i++) {
+      const a = course.samples[i];
+      const b = course.samples[(i + 1) % n];
+
+      const lax = a.x + a.nx * hw;
+      const laz = a.z + a.nz * hw;
+      const lbx = b.x + b.nx * hw;
+      const lbz = b.z + b.nz * hw;
+      if ((lbx - lax) * a.tx + (lbz - laz) * a.tz <= 0) {
+        leftFolds++;
+      }
+
+      const rax = a.x - a.nx * hw;
+      const raz = a.z - a.nz * hw;
+      const rbx = b.x - b.nx * hw;
+      const rbz = b.z - b.nz * hw;
+      if ((rbx - rax) * a.tx + (rbz - raz) * a.tz <= 0) {
+        rightFolds++;
+      }
+
+      for (const side of [-1, 1]) {
+        const fx = a.x + a.nx * side * (hw + 1.25);
+        const fz = a.z + a.nz * side * (hw + 1.25);
+        const info = getNearestTrackInfo(course, fx, fz, i);
+        if (info.dist < hw - 0.15) {
+          fenceOnRoad++;
+        }
+      }
+    }
+
+    assert.equal(leftFolds, 0, `${id} should have zero left ribbon folds`);
+    assert.equal(rightFolds, 0, `${id} should have zero right ribbon folds`);
+    assert.equal(fenceOnRoad, 0, `${id} should keep all guardrails outside drivable road`);
+  }
+});
+

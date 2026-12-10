@@ -96,6 +96,15 @@ export function createInitialKartState(params: {
   };
 }
 
+export interface StepKartOptions {
+  steerSensitivity?: number;
+  cpuBaselineStats?: {
+    maxSpeed: number;
+    accel: number;
+    offroadGrip: number;
+  };
+}
+
 export function stepKartPhysics(
   kart: KartState,
   accumulatedSteps: number,
@@ -104,10 +113,20 @@ export function stepKartPhysics(
   totalLaps: number,
   elapsedMs: number,
   dt: number,
-  raceStarted: boolean
+  raceStarted: boolean,
+  options?: StepKartOptions
 ): { accumulatedSteps: number; events: PhysicsEvents } {
   const events: PhysicsEvents = {};
-  const stats = computeKartStats(kart.chassisId, kart.tireId);
+  const rawStats = computeKartStats(kart.chassisId, kart.tireId);
+  const stats =
+    kart.isCpu && options?.cpuBaselineStats
+      ? {
+          ...rawStats,
+          maxSpeed: options.cpuBaselineStats.maxSpeed,
+          accel: options.cpuBaselineStats.accel,
+          offroadGrip: options.cpuBaselineStats.offroadGrip,
+        }
+      : rawStats;
 
   // Tick timers
   if (kart.boostTimer > 0) kart.boostTimer = Math.max(0, kart.boostTimer - dt);
@@ -182,11 +201,14 @@ export function stepKartPhysics(
     if (input.left) steerInput += 1;
     if (input.right) steerInput -= 1;
 
-    kart.steerAngle = steerInput * 0.42;
+    const steerMult = kart.isLocal
+      ? Math.max(0.5, Math.min(1.8, options?.steerSensitivity ?? 1))
+      : 1;
+    kart.steerAngle = steerInput * Math.min(0.52, 0.42 * (0.75 + 0.25 * steerMult));
     const speedFactor = Math.min(1, Math.abs(kart.speed) / 8 + 0.25);
     const reverseFlip = kart.speed < -0.5 ? -1 : 1;
     const airFactor = kart.grounded ? 1 : 0.48;
-    kart.heading += steerInput * stats.handling * speedFactor * reverseFlip * airFactor * dt;
+    kart.heading += steerInput * stats.handling * steerMult * speedFactor * reverseFlip * airFactor * dt;
   }
 
   // Automatic Ramp Launch & Post-Landing Turbo (manual jump button removed)
@@ -295,7 +317,7 @@ export function stepKartPhysics(
     }
   }
 
-  // Roadside Guardrail / Wall Containment (yields seamlessly where buildings act as walls)
+  // Roadside Guardrail / Wall Containment (yields slightly only where buildings act directly as walls)
   const edgeCheck = getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
   const s = edgeCheck.sample;
   const offX = kart.x - s.x;
@@ -304,14 +326,16 @@ export function stepKartPhysics(
   const maxAllowedLateral = course.roadHalfWidth + 0.55;
   if (
     Math.abs(signedLateral) > maxAllowedLateral &&
-    Math.abs(signedLateral) < course.roadHalfWidth + 8 &&
-    kart.y < 2.5
+    Math.abs(signedLateral) < course.roadHalfWidth + 24 &&
+    kart.y < 7.0
   ) {
     const sign = signedLateral >= 0 ? 1 : -1;
     const wallX = s.x + s.nx * sign * (course.roadHalfWidth + 1.25);
     const wallZ = s.z + s.nz * sign * (course.roadHalfWidth + 1.25);
-    if (!isNearBuilding(course.id, wallX, wallZ, 2.5)) {
-      const excess = Math.abs(signedLateral) - maxAllowedLateral;
+    const nearBuilding = isNearBuilding(course.id, wallX, wallZ, 1.05);
+    const clampLimit = nearBuilding ? course.roadHalfWidth + 2.0 : maxAllowedLateral;
+    if (Math.abs(signedLateral) > clampLimit) {
+      const excess = Math.abs(signedLateral) - clampLimit;
       kart.x -= s.nx * sign * excess;
       kart.z -= s.nz * sign * excess;
       kart.speed *= 0.88;
@@ -374,7 +398,12 @@ export function stepKartPhysics(
  * Mario-Kart-style Slipstream (Drafting):
  * Following closely behind another kart for ~2.1s charges slipstream and triggers a speed burst!
  */
-export function stepSlipstream(karts: KartState[], dt: number, raceStarted: boolean): string[] {
+export function stepSlipstream(
+  karts: KartState[],
+  dt: number,
+  raceStarted: boolean,
+  cpuBaselineStats?: { maxSpeed: number; accel: number; offroadGrip: number }
+): string[] {
   const triggeredIds: string[] = [];
   if (!raceStarted) return triggeredIds;
 
@@ -383,6 +412,8 @@ export function stepSlipstream(karts: KartState[], dt: number, raceStarted: bool
       follower.finished ||
       follower.spinTimer > 0 ||
       follower.slowTimer > 0 ||
+      follower.boostTimer > 0 ||
+      follower.starTimer > 0 ||
       follower.pitRespawnTimer > 0 ||
       follower.speed < 13
     ) {
@@ -426,9 +457,12 @@ export function stepSlipstream(karts: KartState[], dt: number, raceStarted: bool
       follower.slipstreamCharge += dt;
       if (follower.slipstreamCharge >= SLIPSTREAM_CHARGE_SECONDS) {
         follower.slipstreamCharge = 0;
-        const stats = computeKartStats(follower.chassisId, follower.tireId);
+        const baseMaxSpeed =
+          follower.isCpu && cpuBaselineStats
+            ? cpuBaselineStats.maxSpeed
+            : computeKartStats(follower.chassisId, follower.tireId).maxSpeed;
         follower.boostTimer = Math.max(follower.boostTimer, 1.45);
-        follower.speed = Math.min(ABSOLUTE_MAX_SPEED, Math.max(follower.speed, stats.maxSpeed + 11));
+        follower.speed = Math.min(ABSOLUTE_MAX_SPEED, Math.max(follower.speed, baseMaxSpeed + 11));
         triggeredIds.push(follower.id);
       }
     } else {
@@ -841,7 +875,9 @@ export function computeCpuInput(
   difficulty: CpuDifficulty,
   karts: KartState[],
   cpuIndex: number,
-  directive?: CpuAiDirective
+  directive?: CpuAiDirective,
+  hazards: HazardEntity[] = [],
+  cpuBaselineMaxSpeed?: number
 ): { input: InputState; throwForward: boolean } {
   const n = course.samples.length;
   const defaultLookAhead = difficulty === 'hard' ? 7 : difficulty === 'normal' ? 9 : 13;
@@ -849,13 +885,111 @@ export function computeCpuInput(
   const targetIdx = (kart.waypointIdx + lookAheadSteps) % n;
   const target = course.samples[targetIdx];
 
-  const baseLane = ((cpuIndex % 3) - 1) * (difficulty === 'easy' ? 3.1 : 2.1);
-  const laneOffset = Math.max(
-    -course.roadHalfWidth * 0.58,
-    Math.min(course.roadHalfWidth * 0.58, directive?.laneBias ?? baseLane)
+  const safeRoadHalf = Math.max(3, course.roadHalfWidth - 2.0);
+  const baseLane = ((cpuIndex % 3) - 1) * (difficulty === 'easy' ? 2.6 : 1.9);
+  let laneOffset = Math.max(
+    -course.roadHalfWidth * 0.62,
+    Math.min(course.roadHalfWidth * 0.62, directive?.laneBias ?? baseLane)
   );
-  const tx = target.x + target.nx * laneOffset;
-  const tz = target.z + target.nz * laneOffset;
+
+  // Real-time forward obstacle & placed hazard detection + lateral evasion
+  const fx = Math.sin(kart.heading);
+  const fz = Math.cos(kart.heading);
+  const curSample = course.samples[kart.waypointIdx];
+  const kartLateral =
+    (kart.x - curSample.x) * curSample.nx + (kart.z - curSample.z) * curSample.nz;
+  const scanRange = difficulty === 'hard' ? 42 : difficulty === 'normal' ? 32 : 22;
+
+  interface ThreatInfo {
+    fwdDist: number;
+    safeLat: number;
+    sampleX: number;
+    sampleZ: number;
+    nx: number;
+    nz: number;
+  }
+  let closestThreat: ThreatInfo | null = null;
+
+  const checkBlocker = (bx: number, bz: number, radius: number) => {
+    const dx = bx - kart.x;
+    const dz = bz - kart.z;
+    const fwdDist = dx * fx + dz * fz;
+    const tangentFwd = dx * curSample.tx + dz * curSample.tz;
+    const effectiveFwd = Math.max(fwdDist, tangentFwd);
+    if (effectiveFwd < 0.4 || effectiveFwd > scanRange) return;
+
+    const obsTrack = getNearestTrackInfo(course, bx, bz, kart.waypointIdx);
+    if (obsTrack.dist > course.roadHalfWidth + 2.5) return;
+    const obsLat =
+      (bx - obsTrack.sample.x) * obsTrack.sample.nx + (bz - obsTrack.sample.z) * obsTrack.sample.nz;
+
+    // Kart-local lateral offset (leftvec = (fz, -fx))
+    const kartLocalLat = dx * fz - dz * fx;
+    const clearance = radius + 2.55;
+    const alongIntendedLane =
+      Math.abs(laneOffset - obsLat) < clearance || Math.abs(kartLateral - obsLat) < clearance;
+    const directlyInNose = fwdDist > 0 && fwdDist < 20 && Math.abs(kartLocalLat) < clearance;
+    if (!alongIntendedLane && !directlyInNose) return;
+
+    const negTarget = obsLat - (radius + 3.2);
+    const posTarget = obsLat + (radius + 3.2);
+    let dodgeLat: number;
+    if (negTarget < -safeRoadHalf && posTarget <= safeRoadHalf) {
+      dodgeLat = posTarget;
+    } else if (posTarget > safeRoadHalf && negTarget >= -safeRoadHalf) {
+      dodgeLat = negTarget;
+    } else if (obsLat >= 0) {
+      dodgeLat = Math.max(-safeRoadHalf, negTarget);
+    } else {
+      dodgeLat = Math.min(safeRoadHalf, posTarget);
+    }
+
+    if (!closestThreat || effectiveFwd < closestThreat.fwdDist) {
+      closestThreat = {
+        fwdDist: effectiveFwd,
+        safeLat: dodgeLat,
+        sampleX: obsTrack.sample.x,
+        sampleZ: obsTrack.sample.z,
+        nx: obsTrack.sample.nx,
+        nz: obsTrack.sample.nz,
+      };
+    }
+  };
+
+  for (const obs of course.obstacles) {
+    checkBlocker(obs.x, obs.z, obs.radius);
+  }
+  for (const h of hazards) {
+    if (h.ownerId === kart.id && !h.settled) continue;
+    checkBlocker(h.x, h.z, h.type === 'nerikeshi' ? 1.85 : 1.7);
+  }
+
+  let tx = target.x + target.nx * laneOffset;
+  let tz = target.z + target.nz * laneOffset;
+
+  const threat = closestThreat as ThreatInfo | null;
+  if (threat) {
+    laneOffset = threat.safeLat;
+    if (threat.fwdDist < 24) {
+      // Aim directly past the obstacle's clear flank instead of cutting across its corner
+      tx = threat.sampleX + threat.nx * threat.safeLat;
+      tz = threat.sampleZ + threat.nz * threat.safeLat;
+    } else {
+      tx = target.x + target.nx * laneOffset;
+      tz = target.z + target.nz * laneOffset;
+    }
+  } else {
+    // Align near centerline when approaching a pre-pit ramp so CPUs jump cleanly over pits
+    for (const gap of course.gaps) {
+      const gDist = Math.hypot(gap.x - kart.x, gap.z - kart.z);
+      if (gDist < 24) {
+        laneOffset *= 0.35;
+        tx = target.x + target.nx * laneOffset;
+        tz = target.z + target.nz * laneOffset;
+        break;
+      }
+    }
+  }
 
   const desiredHeading = Math.atan2(tx - kart.x, tz - kart.z);
   let angleDiff = desiredHeading - kart.heading;
@@ -863,7 +997,8 @@ export function computeCpuInput(
   while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
   // Equal speed conditions for ALL CPU levels (100% same top speed & acceleration as players).
-  const maxAllowed = computeKartStats(kart.chassisId, kart.tireId).maxSpeed;
+  const maxAllowed =
+    cpuBaselineMaxSpeed ?? computeKartStats(kart.chassisId, kart.tireId).maxSpeed;
   const deadzone = difficulty === 'hard' ? 0.04 : difficulty === 'normal' ? 0.08 : 0.15;
   const brakeThreshold = difficulty === 'hard' ? 0.92 : difficulty === 'normal' ? 0.76 : 0.56;
   const cornerTargetRatio = difficulty === 'hard' ? 0.86 : difficulty === 'normal' ? 0.78 : 0.72;

@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { soundEngine } from '../game/audio';
 import { ULTRA_SENSHU_OFFSET } from '../game/campus';
 import {
+  computeKartStats,
   CPU_NAMES,
   getAvailableChassisIds,
   getAvailableTireIds,
@@ -61,6 +62,7 @@ interface RaceViewportProps {
   lobbyPlayers: PlayerLobbyInfo[];
   localPlayerId: string;
   bindings: KeyBindings;
+  steerSensitivity?: number;
   quality: QualityMode;
   peerManager: PeerRoomManager | null;
   onHudUpdate: (hud: RaceHudState) => void;
@@ -97,6 +99,7 @@ export function RaceViewport({
   lobbyPlayers,
   localPlayerId,
   bindings,
+  steerSensitivity = 1.0,
   quality,
   peerManager,
   onHudUpdate,
@@ -117,6 +120,8 @@ export function RaceViewport({
   localPlayerIdRef.current = localPlayerId;
   const bindingsRef = useRef(bindings);
   bindingsRef.current = bindings;
+  const steerSensitivityRef = useRef(steerSensitivity);
+  steerSensitivityRef.current = steerSensitivity;
   const qualityRef = useRef(quality);
   qualityRef.current = quality;
   const peerManagerRef = useRef(peerManager);
@@ -307,6 +312,8 @@ export function RaceViewport({
       course: (typeof COURSES)[keyof typeof COURSES],
       curSettings: RoomSettings,
       activeKarts: KartState[],
+      activeHazards: HazardEntity[],
+      unifiedMaxSpeed: number,
       nowMs: number
     ) => {
       if (geminiPendingRef.current || curSettings.cpuCount <= 0) return;
@@ -322,6 +329,8 @@ export function RaceViewport({
         difficulty: curSettings.cpuDifficulty,
         totalLaps: curSettings.laps,
         karts: activeKarts,
+        hazards: activeHazards,
+        unifiedMaxSpeed,
         signal: ctrl.signal,
       })
         .then((res) => {
@@ -463,7 +472,11 @@ export function RaceViewport({
       onStatusBannerRef.current(null);
 
       if (screenRef.current === 'playing' && (!peerManagerRef.current || peerManagerRef.current.getIsHost())) {
-        triggerGeminiCpuUpdate(course, curSettings, karts, performance.now());
+        const refKart = localKart ?? karts[0];
+        const baselineMax = refKart
+          ? computeKartStats(refKart.chassisId, refKart.tireId).maxSpeed
+          : computeKartStats('standard', 'normal').maxSpeed;
+        triggerGeminiCpuUpdate(course, curSettings, karts, hazards, baselineMax, performance.now());
       }
 
       if (!isSoftwareGl) {
@@ -582,7 +595,7 @@ export function RaceViewport({
         // Ambient demo karts cruising on the title backdrop
         for (let step = 0; step < subSteps; step++) {
           karts.forEach((k, idx) => {
-            const { input } = computeCpuInput(k, course, 'normal', karts, idx);
+            const { input } = computeCpuInput(k, course, 'normal', karts, idx, undefined, hazards);
             const steps = kartSteps.get(k.id) ?? 0;
             const res = stepKartPhysics(k, steps, input, course, 99, 0, dt, true);
             kartSteps.set(k.id, res.accumulatedSteps);
@@ -592,13 +605,21 @@ export function RaceViewport({
 
       // 2. Active Race Simulation
       if (curScreen === 'playing') {
+        const localKartStats = (() => {
+          const lk = karts.find((k) => k.isLocal) ?? karts[0];
+          const s = lk
+            ? computeKartStats(lk.chassisId, lk.tireId)
+            : computeKartStats('standard', 'normal');
+          return { maxSpeed: s.maxSpeed, accel: s.accel, offroadGrip: s.offroadGrip };
+        })();
+
         const isHostOrSoloNow = !peerManagerRef.current || peerManagerRef.current.getIsHost();
         if (
           isHostOrSoloNow &&
           curSettings.cpuCount > 0 &&
           (geminiLastFetchMsRef.current === 0 || nowMs - geminiLastFetchMsRef.current >= 5000)
         ) {
-          triggerGeminiCpuUpdate(course, curSettings, karts, nowMs);
+          triggerGeminiCpuUpdate(course, curSettings, karts, hazards, localKartStats.maxSpeed, nowMs);
         }
 
         const bnd = bindingsRef.current;
@@ -648,7 +669,7 @@ export function RaceViewport({
           if (kart.isLocal) {
             // If finished, let gentle AI cruise the kart cleanly past finish line
             const activeInput = kart.finished
-              ? computeCpuInput(kart, course, 'normal', karts, 0).input
+              ? computeCpuInput(kart, course, 'normal', karts, 0, undefined, hazards, localKartStats.maxSpeed).input
               : localInput;
             const steps = kartSteps.get(kart.id) ?? 0;
             const res = stepKartPhysics(
@@ -659,7 +680,8 @@ export function RaceViewport({
               curSettings.laps,
               raceElapsedMs,
               dt,
-              raceStarted
+              raceStarted,
+              { steerSensitivity: steerSensitivityRef.current }
             );
             kartSteps.set(kart.id, res.accumulatedSteps);
 
@@ -760,7 +782,9 @@ export function RaceViewport({
               curSettings.cpuDifficulty,
               karts,
               cpuIdx++,
-              cpuDirectivesRef.current.get(kart.id)
+              cpuDirectivesRef.current.get(kart.id),
+              hazards,
+              localKartStats.maxSpeed
             );
             const steps = kartSteps.get(kart.id) ?? 0;
             const res = stepKartPhysics(
@@ -771,7 +795,8 @@ export function RaceViewport({
               curSettings.laps,
               raceElapsedMs,
               dt,
-              raceStarted
+              raceStarted,
+              { cpuBaselineStats: localKartStats }
             );
             kartSteps.set(kart.id, res.accumulatedSteps);
 
@@ -797,7 +822,7 @@ export function RaceViewport({
         resolveKartToKartCollisions(karts);
 
         // Drafting / Slipstream boost when following closely behind another kart
-        const triggeredSlipIds = stepSlipstream(karts, dt, raceStarted);
+        const triggeredSlipIds = stepSlipstream(karts, dt, raceStarted, localKartStats);
         const localKartSlip = karts.find((k) => k.isLocal);
         if (localKartSlip && triggeredSlipIds.includes(localKartSlip.id)) {
           soundEngine.playSlipstreamBoost();

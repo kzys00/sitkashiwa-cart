@@ -421,19 +421,30 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   right: 'KeyD',
 };
 
+export const DEFAULT_STEER_SENSITIVITY = 1.0;
+
 const SETTINGS_STORAGE_KEY = 'shiba_race_party_settings_v2';
 
 export function loadSettings(): GameSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { bindings: { ...DEFAULT_KEY_BINDINGS }, muted: false, quality: 'auto' };
+      return {
+        bindings: { ...DEFAULT_KEY_BINDINGS },
+        muted: false,
+        quality: 'auto',
+        steerSensitivity: DEFAULT_STEER_SENSITIVITY,
+      };
     }
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     const quality =
       parsed.quality === 'light' || parsed.quality === 'balanced' || parsed.quality === 'auto'
         ? parsed.quality
         : 'auto';
+    const rawSteer = Number(parsed.steerSensitivity);
+    const steerSensitivity = Number.isFinite(rawSteer)
+      ? Math.max(0.6, Math.min(1.6, Math.round(rawSteer * 20) / 20))
+      : DEFAULT_STEER_SENSITIVITY;
     const b: Partial<GameSettings['bindings']> = parsed.bindings ?? {};
     return {
       bindings: {
@@ -445,9 +456,15 @@ export function loadSettings(): GameSettings {
       },
       muted: Boolean(parsed.muted),
       quality,
+      steerSensitivity,
     };
   } catch {
-    return { bindings: { ...DEFAULT_KEY_BINDINGS }, muted: false, quality: 'auto' };
+    return {
+      bindings: { ...DEFAULT_KEY_BINDINGS },
+      muted: false,
+      quality: 'auto',
+      steerSensitivity: DEFAULT_STEER_SENSITIVITY,
+    };
   }
 }
 
