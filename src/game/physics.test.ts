@@ -664,3 +664,78 @@ test('CPU detects upcoming track obstacles and placed hazards and steers cleanly
   );
 });
 
+test('CPU hitting a frontal building wall or obstacle reverses while turning, then drives forward to escape', () => {
+  const course = COURSES.outer;
+  // Spawn CPU nose-first facing north directly into central building 'chuo' south wall (z = 25)
+  const { kart: cpu, accumulatedSteps } = createInitialKartState({
+    id: 'cpu_wall_test',
+    name: 'WallRecoverCPU',
+    color: '#2563EB',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: true,
+    isLocal: false,
+    spawnX: -44,
+    spawnZ: 27.5,
+    spawnHeading: Math.PI, // facing -Z toward chuo south face
+    course,
+  });
+  cpu.speed = 24;
+  const headingBeforeImpact = cpu.heading;
+
+  let steps = accumulatedSteps;
+  let armedReverse = false;
+  let sawBackwardInput = false;
+  let achievedReverseSpeed = false;
+  let resumedForwardTurn = false;
+  let minZReached = cpu.z;
+  let maxZAfterImpact = cpu.z;
+
+  for (let i = 0; i < 45; i++) {
+    const decision = computeCpuInput(cpu, course, 'normal', [cpu], 0);
+    if (cpu.wallReverseTimer > 0.35 && decision.input.backward && !decision.input.forward) {
+      sawBackwardInput = true;
+    }
+    if (
+      cpu.wallReverseTimer > 0 &&
+      cpu.wallReverseTimer <= 0.35 &&
+      decision.input.forward &&
+      !decision.input.backward &&
+      (decision.input.left || decision.input.right)
+    ) {
+      resumedForwardTurn = true;
+    }
+
+    const res = stepKartPhysics(
+      cpu,
+      steps,
+      decision.input,
+      course,
+      3,
+      i * 33,
+      0.033,
+      true
+    );
+    steps = res.accumulatedSteps;
+
+    if (cpu.wallReverseTimer > 0.5) armedReverse = true;
+    if (cpu.speed < -1.0) achievedReverseSpeed = true;
+    minZReached = Math.min(minZReached, cpu.z);
+    if (armedReverse) {
+      maxZAfterImpact = Math.max(maxZAfterImpact, cpu.z);
+    }
+  }
+
+  let headingDelta = cpu.heading - headingBeforeImpact;
+  while (headingDelta > Math.PI) headingDelta -= Math.PI * 2;
+  while (headingDelta < -Math.PI) headingDelta += Math.PI * 2;
+
+  assert.equal(armedReverse, true, 'Frontal building collision must arm wallReverseTimer');
+  assert.equal(sawBackwardInput, true, 'CPU must output backward=true during Phase 1 recovery');
+  assert.equal(achievedReverseSpeed, true, 'CPU kart must actually gain negative reverse speed');
+  assert.ok(maxZAfterImpact > minZReached + 0.5, 'CPU must physically back away from the wall');
+  assert.ok(Math.abs(headingDelta) > 0.25, 'CPU must rotate heading while reversing/escaping');
+  assert.equal(resumedForwardTurn, true, 'CPU must transition to forward+turn in Phase 2 to clear wall');
+});
+
+

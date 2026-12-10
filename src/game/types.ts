@@ -165,6 +165,9 @@ export interface KartState {
   jumpSquash: number;       // Visual squash-stretch timer
   pendingRampBoost: number; // Armed when launching off a jump ramp; triggers boost on landing
   slipstreamCharge: number; // Seconds spent drafting closely behind a rival ahead
+  wallReverseTimer: number; // CPU recovery timer: >0.35 backs up & turns, <=0.35 turns forward around wall
+  wallReverseSteer: number; // Escape turn direction (+1 = nose left, -1 = nose right)
+  cpuBlockedTimer: number;  // Seconds CPU remained blocked pushing forward against a wall
 
   // Item & Race progress
   heldItem: ItemType | null;

@@ -54,13 +54,16 @@ export async function fetchGeminiCpuStrategies(params: {
       radius: number;
     }> = [];
 
+    const nSamples = course.samples.length;
     const considerBlocker = (kind: string, bx: number, bz: number, radius: number) => {
       const dx = bx - cpu.x;
       const dz = bz - cpu.z;
+      if (Math.hypot(dx, dz) > 70) return;
       const fwd = dx * fx + dz * fz;
       if (fwd < 0 || fwd > 65) return;
       const info = getNearestTrackInfo(course, bx, bz, cpu.waypointIdx);
       if (info.dist > course.roadHalfWidth + 2.5) return;
+      if ((info.idx - cpu.waypointIdx + nSamples) % nSamples > 28) return;
       const lat = (bx - info.sample.x) * info.sample.nx + (bz - info.sample.z) * info.sample.nz;
       aheadObstacles.push({
         kind,

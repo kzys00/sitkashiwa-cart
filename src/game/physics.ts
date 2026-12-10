@@ -83,6 +83,9 @@ export function createInitialKartState(params: {
       jumpSquash: 0,
       pendingRampBoost: 0,
       slipstreamCharge: 0,
+      wallReverseTimer: 0,
+      wallReverseSteer: 0,
+      cpuBlockedTimer: 0,
       heldItem: null,
       lap: 1,
       waypointIdx: nearest.idx,
@@ -137,6 +140,9 @@ export function stepKartPhysics(
   if (kart.starTimer > 0) kart.starTimer = Math.max(0, kart.starTimer - dt);
   if (kart.pitRespawnTimer > 0) kart.pitRespawnTimer = Math.max(0, kart.pitRespawnTimer - dt);
   if (kart.jumpSquash > 0) kart.jumpSquash = Math.max(0, kart.jumpSquash - dt);
+  if ((kart.wallReverseTimer ?? 0) > 0) {
+    kart.wallReverseTimer = Math.max(0, kart.wallReverseTimer - dt);
+  }
 
   if (!raceStarted) {
     return { accumulatedSteps, events };
@@ -292,13 +298,26 @@ export function stepKartPhysics(
     kart.grounded = false;
   }
 
+  let frontalWallHit = false;
+  let escapeHintX: number | null = null;
+  let escapeHintZ: number | null = null;
+  const preColSpeed = kart.speed;
+
   // Building collisions (buildings act directly as corridor walls)
+  const preBx = kart.x;
+  const preBz = kart.z;
   const bCol = resolveBuildingCollision(course.id, kart.x, kart.z, KART_RADIUS);
   if (bCol.hit) {
     kart.x = bCol.x;
     kart.z = bCol.z;
     kart.speed *= 0.72;
     events.hitObstacle = true;
+    const pushDot = (bCol.x - preBx) * fx + (bCol.z - preBz) * fz;
+    if (pushDot < -0.015 || Math.abs(preColSpeed) < 9) {
+      frontalWallHit = true;
+      escapeHintX = bCol.x + (bCol.x - preBx) * 6;
+      escapeHintZ = bCol.z + (bCol.z - preBz) * 6;
+    }
   }
 
   // Track obstacle collisions
@@ -314,6 +333,22 @@ export function stepKartPhysics(
       kart.z += (dz / dist) * push;
       kart.speed *= isStar ? 0.92 : 0.48;
       events.hitObstacle = true;
+      const aheadDot = (obs.x - preBx) * fx + (obs.z - preBz) * fz;
+      if (aheadDot > 0.15) {
+        frontalWallHit = true;
+        // Aim escape perpendicular to obstacle away from kart's side
+        const obsTrack = getNearestTrackInfo(course, obs.x, obs.z, kart.waypointIdx);
+        const obsLat =
+          (obs.x - obsTrack.sample.x) * obsTrack.sample.nx +
+          (obs.z - obsTrack.sample.z) * obsTrack.sample.nz;
+        const dodgeSide = obsLat >= 0 ? -1 : 1;
+        const safeLat = Math.max(
+          -(course.roadHalfWidth - 2),
+          Math.min(course.roadHalfWidth - 2, obsLat + dodgeSide * (obs.radius + 3.4))
+        );
+        escapeHintX = obsTrack.sample.x + obsTrack.sample.nx * safeLat + obsTrack.sample.tx * 8;
+        escapeHintZ = obsTrack.sample.z + obsTrack.sample.nz * safeLat + obsTrack.sample.tz * 8;
+      }
     }
   }
 
@@ -339,11 +374,70 @@ export function stepKartPhysics(
       kart.x -= s.nx * sign * excess;
       kart.z -= s.nz * sign * excess;
       kart.speed *= 0.88;
+      const wallFacingDot = sign * (fx * s.nx + fz * s.nz);
+      if (wallFacingDot > 0.34) {
+        frontalWallHit = true;
+      }
       const trackHeading = Math.atan2(s.tx, s.tz);
       let diff = trackHeading - kart.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       kart.heading += diff * Math.min(1, 5.5 * dt);
+    }
+  }
+
+  // CPU frontal wall-collision & stuck recovery: arm reverse-and-turn sequence
+  if (
+    kart.isCpu &&
+    !kart.finished &&
+    kart.spinTimer <= 0 &&
+    kart.pitRespawnTimer <= 0
+  ) {
+    if ((kart.wallReverseTimer ?? 0) <= 0.15) {
+      const pushingForwardSlowly =
+        input.forward && !input.backward && Math.abs(kart.speed) < 6.5;
+      kart.cpuBlockedTimer = pushingForwardSlowly
+        ? (kart.cpuBlockedTimer ?? 0) + dt
+        : Math.max(0, (kart.cpuBlockedTimer ?? 0) - dt * 2);
+
+      if (frontalWallHit || (kart.cpuBlockedTimer ?? 0) >= 0.35) {
+        const nSamples = course.samples.length;
+        const aheadSample = course.samples[(edgeCheck.idx + 8) % nSamples];
+        const aimX = escapeHintX ?? aheadSample.x;
+        const aimZ = escapeHintZ ?? aheadSample.z;
+        const wantHeading = Math.atan2(aimX - kart.x, aimZ - kart.z);
+        let escapeDiff = wantHeading - kart.heading;
+        while (escapeDiff > Math.PI) escapeDiff -= Math.PI * 2;
+        while (escapeDiff < -Math.PI) escapeDiff += Math.PI * 2;
+
+        // If target is almost dead behind/ahead, pick the side with more room toward road centerline
+        let escapeSteer = escapeDiff >= 0 ? 1 : -1;
+        if (Math.abs(escapeDiff) < 0.12) {
+          const toCenterX = s.x - kart.x;
+          const toCenterZ = s.z - kart.z;
+          const centerLeftDot = toCenterX * fz - toCenterZ * fx;
+          escapeSteer = centerLeftDot >= 0 ? 1 : -1;
+        }
+
+        kart.wallReverseTimer = 0.95;
+        kart.wallReverseSteer = escapeSteer;
+        kart.cpuBlockedTimer = 0;
+        kart.boostTimer = 0;
+        kart.speed = Math.min(kart.speed, 1.5);
+      }
+    } else {
+      kart.cpuBlockedTimer = 0;
+      // If backed away sufficiently and nose already points cleanly toward road ahead, switch to forward-turn Phase 2
+      if ((kart.wallReverseTimer ?? 0) > 0.35 && (kart.wallReverseTimer ?? 0) < 0.72) {
+        const aheadSample = course.samples[(edgeCheck.idx + 7) % course.samples.length];
+        const openHeading = Math.atan2(aheadSample.x - kart.x, aheadSample.z - kart.z);
+        let alignDiff = openHeading - kart.heading;
+        while (alignDiff > Math.PI) alignDiff -= Math.PI * 2;
+        while (alignDiff < -Math.PI) alignDiff += Math.PI * 2;
+        if (Math.abs(alignDiff) < 0.24) {
+          kart.wallReverseTimer = 0.35;
+        }
+      }
     }
   }
 
@@ -879,6 +973,38 @@ export function computeCpuInput(
   hazards: HazardEntity[] = [],
   cpuBaselineMaxSpeed?: number
 ): { input: InputState; throwForward: boolean } {
+  // Active wall-collision recovery: reverse away from wall while turning, then accelerate past it
+  const revTimer = kart.wallReverseTimer ?? 0;
+  if (revTimer > 0) {
+    const dir = (kart.wallReverseSteer ?? 1) >= 0 ? 1 : -1;
+    if (revTimer > 0.35) {
+      // Phase 1: back up; when speed < -0.5, flip steering input so nose swings in `dir`
+      const flip = kart.speed < -0.5 ? -1 : 1;
+      const steer = dir * flip;
+      return {
+        input: {
+          forward: false,
+          backward: true,
+          left: steer > 0,
+          right: steer < 0,
+          itemJustPressed: false,
+        },
+        throwForward: false,
+      };
+    }
+    // Phase 2: pull forward while turning in `dir` around the cleared wall/obstacle
+    return {
+      input: {
+        forward: true,
+        backward: false,
+        left: dir > 0,
+        right: dir < 0,
+        itemJustPressed: false,
+      },
+      throwForward: false,
+    };
+  }
+
   const n = course.samples.length;
   const defaultLookAhead = difficulty === 'hard' ? 7 : difficulty === 'normal' ? 9 : 13;
   const lookAheadSteps = Math.max(5, Math.min(14, directive?.lookAheadSteps ?? defaultLookAhead));
@@ -892,7 +1018,7 @@ export function computeCpuInput(
     Math.min(course.roadHalfWidth * 0.62, directive?.laneBias ?? baseLane)
   );
 
-  // Real-time forward obstacle & placed hazard detection + lateral evasion
+  // Real-time forward obstacle, building wall, & placed hazard detection + lateral evasion
   const fx = Math.sin(kart.heading);
   const fz = Math.cos(kart.heading);
   const curSample = course.samples[kart.waypointIdx];
@@ -913,6 +1039,9 @@ export function computeCpuInput(
   const checkBlocker = (bx: number, bz: number, radius: number) => {
     const dx = bx - kart.x;
     const dz = bz - kart.z;
+    const euclidDist = Math.hypot(dx, dz);
+    if (euclidDist > scanRange + 6) return;
+
     const fwdDist = dx * fx + dz * fz;
     const tangentFwd = dx * curSample.tx + dz * curSample.tz;
     const effectiveFwd = Math.max(fwdDist, tangentFwd);
@@ -920,6 +1049,9 @@ export function computeCpuInput(
 
     const obsTrack = getNearestTrackInfo(course, bx, bz, kart.waypointIdx);
     if (obsTrack.dist > course.roadHalfWidth + 2.5) return;
+    const splineFwdSteps = (obsTrack.idx - kart.waypointIdx + n) % n;
+    if (splineFwdSteps > 28) return;
+
     const obsLat =
       (bx - obsTrack.sample.x) * obsTrack.sample.nx + (bz - obsTrack.sample.z) * obsTrack.sample.nz;
 
@@ -979,6 +1111,41 @@ export function computeCpuInput(
       tz = target.z + target.nz * laneOffset;
     }
   } else {
+    // Proactive building-wall probe along heading (8m / 16m / 24m) so CPUs steer clear before impact
+    for (const probeDist of [8, 16, 24]) {
+      const px = kart.x + fx * probeDist;
+      const pz = kart.z + fz * probeDist;
+      if (resolveBuildingCollision(course.id, px, pz, KART_RADIUS + 0.85).hit) {
+        const leftHeading = kart.heading + 0.45;
+        const rightHeading = kart.heading - 0.45;
+        const leftBlocked = resolveBuildingCollision(
+          course.id,
+          kart.x + Math.sin(leftHeading) * probeDist,
+          kart.z + Math.cos(leftHeading) * probeDist,
+          KART_RADIUS + 0.7
+        ).hit;
+        const rightBlocked = resolveBuildingCollision(
+          course.id,
+          kart.x + Math.sin(rightHeading) * probeDist,
+          kart.z + Math.cos(rightHeading) * probeDist,
+          KART_RADIUS + 0.7
+        ).hit;
+        if (!leftBlocked && rightBlocked) {
+          tx = kart.x + Math.sin(leftHeading) * 14;
+          tz = kart.z + Math.cos(leftHeading) * 14;
+        } else if (!rightBlocked && leftBlocked) {
+          tx = kart.x + Math.sin(rightHeading) * 14;
+          tz = kart.z + Math.cos(rightHeading) * 14;
+        } else {
+          // Aim straight back onto centerline ahead
+          const nextS = course.samples[(kart.waypointIdx + 5) % n];
+          tx = nextS.x;
+          tz = nextS.z;
+        }
+        break;
+      }
+    }
+
     // Align near centerline when approaching a pre-pit ramp so CPUs jump cleanly over pits
     for (const gap of course.gaps) {
       const gDist = Math.hypot(gap.x - kart.x, gap.z - kart.z);

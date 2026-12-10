@@ -243,8 +243,25 @@ async function startServer() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini CPU strategy request failed';
-      console.error('[Gemini CPU Error]', msg);
-      res.status(502).json({ error: msg });
+      console.warn('[Gemini CPU Fallback]', msg);
+      const fallbackStrategies: CpuStrategyDirective[] = cpus.map((cpu, idx) => ({
+        id: cpu.id,
+        speedScale: 1.0,
+        lookAheadSteps: difficulty === 'hard' ? 7 : difficulty === 'easy' ? 13 : 9,
+        laneBias: clamp(
+          cpu.recommendedSafeLaneBias ?? ((idx % 3) - 1) * 1.9,
+          -5.5,
+          5.5
+        ),
+        itemAggression: (bounds.minAgg + bounds.maxAgg) * 0.5,
+        gapJumpConfidence: (bounds.minJump + bounds.maxJump) * 0.5,
+        tacticLabel: (cpu.aheadObstacles?.length ?? 0) > 0 ? '障害物回避' : '標準走行',
+      }));
+      res.json({
+        model: 'deterministic-fallback',
+        difficulty,
+        strategies: fallbackStrategies,
+      });
     }
   });
 
