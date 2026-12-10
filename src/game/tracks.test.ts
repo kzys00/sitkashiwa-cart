@@ -4,6 +4,7 @@ import {
   COURSES,
   getNearestTrackInfo,
   getStartingGridSlot,
+  isPropClearOfTrack,
   isSampleInGap,
   resolveBuildingCollision,
 } from './tracks';
@@ -126,4 +127,17 @@ test('all 7 courses render ribbon edges cleanly without self-intersecting folds 
     assert.equal(fenceOnRoad, 0, `${id} should keep all guardrails outside drivable road`);
   }
 });
+
+test('isPropClearOfTrack filters out non-colliding tennis nets, soccer goal, and trees overlapping ultra_grand', () => {
+  const ultra = COURSES.ultra_grand;
+  // White tennis net crossing road right at Shibaura exit must be excluded
+  assert.equal(isPropClearOfTrack(ultra, 130, -168, 9.5), false);
+  assert.equal(isPropClearOfTrack(ultra, 149, -174, 9.5), false);
+  // White soccer goal sitting on road inside Senshu must be excluded
+  assert.equal(isPropClearOfTrack(ultra, 448.4, -20.1, 6.5), false);
+  assert.equal(isPropClearOfTrack(COURSES.senshu_campus, -61.6, -20.1, 6.5), false);
+  // Far tennis net well off the track stays rendered
+  assert.equal(isPropClearOfTrack(COURSES.outer, 130, -168, 9.5), true);
+});
+
 

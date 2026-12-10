@@ -20,7 +20,13 @@ import {
   getLiveryNumberTexture,
   getTireTreadTexture,
 } from './textures';
-import { type CourseDefinition, getNearestTrackInfo, isNearBuilding, isSampleInGap } from './tracks';
+import {
+  type CourseDefinition,
+  getNearestTrackInfo,
+  isNearBuilding,
+  isPropClearOfTrack,
+  isSampleInGap,
+} from './tracks';
 import type { ChassisId, TireId } from './types';
 
 export function detectSoftwareWebGL(): boolean {
@@ -1092,28 +1098,36 @@ export function buildCampusAndTrackScene(
     worldGroup.add(mesh);
   }
 
-  // Tennis Court Nets & Ground Fences
+  // Tennis Court Nets & Ground Fences (only placed where clear of the active race track)
   const netMat = trackDisposable(new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.8 }));
   const fenceMetalMat = trackDisposable(new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.55, roughness: 0.4 }));
   if (campus.mode !== 'senshu') {
     const netGeo = trackDisposable(new THREE.BoxGeometry(16, 1.0, 0.15));
     for (let i = 0; i < 3; i++) {
+      const nx = 130 + i * 19;
+      const nz = -168 - i * 6;
+      if (!isPropClearOfTrack(course, nx, nz, 9.5)) continue;
       const net = new THREE.Mesh(netGeo, netMat);
-      net.position.set(130 + i * 19, 0.55, -168 - i * 6);
+      net.position.set(nx, 0.55, nz);
       net.rotation.y = 0.32;
       worldGroup.add(net);
     }
-    const backstop = new THREE.Mesh(trackDisposable(new THREE.BoxGeometry(24, 5.5, 0.4)), fenceMetalMat);
-    backstop.position.set(-10, 2.75, -140);
-    backstop.rotation.y = 0.5;
-    worldGroup.add(backstop);
+    if (isPropClearOfTrack(course, -10, -140, 13.5)) {
+      const backstop = new THREE.Mesh(trackDisposable(new THREE.BoxGeometry(24, 5.5, 0.4)), fenceMetalMat);
+      backstop.position.set(-10, 2.75, -140);
+      backstop.rotation.y = 0.5;
+      worldGroup.add(backstop);
+    }
   }
   if (campus.mode === 'senshu' || campus.mode === 'ultra') {
     const ox = campus.mode === 'ultra' ? ULTRA_SENSHU_OFFSET.x : 0;
     const goalGeo = trackDisposable(new THREE.BoxGeometry(9.5, 2.8, 1.8));
     for (const gz of [-26, 98]) {
+      const gx = ox - 88 + Math.sin(-0.44) * (gz - 36);
+      const gzPos = 36 + Math.cos(-0.44) * (gz - 36);
+      if (!isPropClearOfTrack(course, gx, gzPos, 6.5)) continue;
       const goal = new THREE.Mesh(goalGeo, netMat);
-      goal.position.set(ox - 88 + Math.sin(-0.44) * (gz - 36), 1.4, 36 + Math.cos(-0.44) * (gz - 36));
+      goal.position.set(gx, 1.4, gzPos);
       goal.rotation.y = -0.44;
       worldGroup.add(goal);
     }
@@ -1639,7 +1653,8 @@ export function buildCampusAndTrackScene(
     worldGroup.add(bridge);
   }
 
-  // Instanced Campus Trees (2 draw calls total)
+  // Instanced Campus Trees (2 draw calls total, excluding any tree overlapping road corridors)
+  const visibleTrees = campus.trees.filter((tree) => isPropClearOfTrack(course, tree.x, tree.z, 4.0));
   const trunkGeo = trackDisposable(new THREE.CylinderGeometry(0.45, 0.65, 4.2, 7));
   trunkGeo.translate(0, 2.1, 0);
   const trunkMat = trackDisposable(new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.9 }));
@@ -1647,28 +1662,33 @@ export function buildCampusAndTrackScene(
   crownGeo.translate(0, 6.4, 0);
   const crownMat = trackDisposable(new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.85 }));
 
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, campus.trees.length);
-  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, campus.trees.length);
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, visibleTrees.length));
+  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, Math.max(1, visibleTrees.length));
   const cTmp = new THREE.Color();
 
-  campus.trees.forEach((tree, i) => {
-    const sc = tree.scale * (0.92 + ((i * 37) % 17) * 0.01);
-    dummy.position.set(tree.x, 0, tree.z);
-    dummy.rotation.set(0, (i * 1.1) % (Math.PI * 2), 0);
-    dummy.scale.set(sc, sc, sc);
-    dummy.updateMatrix();
-    trunks.setMatrixAt(i, dummy.matrix);
-    crowns.setMatrixAt(i, dummy.matrix);
+  if (visibleTrees.length === 0) {
+    trunks.visible = false;
+    crowns.visible = false;
+  } else {
+    visibleTrees.forEach((tree, i) => {
+      const sc = tree.scale * (0.92 + ((i * 37) % 17) * 0.01);
+      dummy.position.set(tree.x, 0, tree.z);
+      dummy.rotation.set(0, (i * 1.1) % (Math.PI * 2), 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
 
-    cTmp.setHSL(0.32 + ((i % 5) - 2) * 0.015, 0.58, 0.2 + (i % 3) * 0.03);
-    crowns.setColorAt(i, cTmp);
-  });
-  trunks.instanceMatrix.needsUpdate = true;
-  crowns.instanceMatrix.needsUpdate = true;
-  if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-  trunks.computeBoundingSphere();
-  crowns.computeBoundingSphere();
-  worldGroup.add(trunks, crowns);
+      cTmp.setHSL(0.32 + ((i % 5) - 2) * 0.015, 0.58, 0.2 + (i % 3) * 0.03);
+      crowns.setColorAt(i, cTmp);
+    });
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    trunks.computeBoundingSphere();
+    crowns.computeBoundingSphere();
+    worldGroup.add(trunks, crowns);
+  }
 
   // Jump Ramps
   const rampDeckMat = trackDisposable(

@@ -866,6 +866,15 @@ export function isNearBuilding(courseId: CourseId, x: number, z: number, margin 
   return resolveBuildingCollision(courseId, x, z, margin).hit;
 }
 
+export function isPropClearOfTrack(
+  course: CourseDefinition,
+  x: number,
+  z: number,
+  clearanceRadius: number
+): boolean {
+  return getNearestTrackInfo(course, x, z).dist >= course.roadHalfWidth + clearanceRadius;
+}
+
 export function getStartingGridSlot(
   course: CourseDefinition,
   slotIndex: number
