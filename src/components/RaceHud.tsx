@@ -242,10 +242,10 @@ export function RaceHud({
 
             <div className="skew-x-12 hidden sm:block">
               <div className="text-[10px] font-bold tracking-widest uppercase text-slate-400 leading-none">
-                TIME
+                {hud.localFinished ? 'FINISH' : 'TIME'}
               </div>
               <div className="font-mono-num text-lg font-bold text-slate-100 leading-none mt-1">
-                {formatRaceTime(hud.elapsedMs)}
+                {formatRaceTime(hud.localFinishTimeMs ?? hud.elapsedMs)}
               </div>
             </div>
           </div>
@@ -279,6 +279,24 @@ export function RaceHud({
           </button>
         </div>
       </div>
+
+      {/* Post-Goal Auto-Drive Spectate Pill while awaiting remaining racers */}
+      {hud.localFinished && hud.finishedCount < hud.totalRacers && (
+        <div
+          data-testid="waiting-all-finish-banner"
+          className="fixed inset-x-0 top-20 md:top-24 flex justify-center px-4"
+        >
+          <div className="bg-slate-950/90 border-2 border-amber-400/80 rounded-2xl px-5 py-2 shadow-2xl flex items-center gap-3">
+            <span className="text-xs md:text-sm font-black tracking-wide text-amber-300">
+              GOAL! 自動走行中
+            </span>
+            <span className="h-3.5 w-px bg-white/20" />
+            <span className="text-xs md:text-sm font-bold text-slate-100">
+              全員のゴール後に結果発表（{hud.finishedCount} / {hud.totalRacers}台）
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Transient Center Countdown / Status Banner */}
       {(hud.countdown > 0 || statusBanner) && (
@@ -366,7 +384,9 @@ export function RaceHud({
                 />
               </div>
               <div className="text-[11px] text-slate-300 mt-1.5">
-                {formatKeyCode(bindings.item)} アイテム · ジャンプ台自動加速
+                {hud.localFinished
+                  ? '自動走行モード · 全員ゴール待機中'
+                  : `${formatKeyCode(bindings.item)} アイテム · ジャンプ台自動加速`}
               </div>
             </div>
           </div>

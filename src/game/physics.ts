@@ -15,6 +15,7 @@ import type {
   ItemType,
   KartState,
   ProjectileEntity,
+  RaceResultEntry,
 } from './types';
 
 export interface PhysicsEvents {
@@ -386,10 +387,9 @@ export function stepKartPhysics(
     }
   }
 
-  // CPU frontal wall-collision & stuck recovery: arm reverse-and-turn sequence
+  // CPU & post-goal auto-drive frontal wall-collision & stuck recovery: arm reverse-and-turn sequence
   if (
-    kart.isCpu &&
-    !kart.finished &&
+    (kart.isCpu || kart.finished) &&
     kart.spinTimer <= 0 &&
     kart.pitRespawnTimer <= 0
   ) {
@@ -638,6 +638,27 @@ export function computeRankings(karts: KartState[]): void {
   }
 }
 
+export function areAllKartsFinished(karts: KartState[]): boolean {
+  return karts.length > 0 && karts.every((k) => k.finished);
+}
+
+export function buildFinalRaceResults(karts: KartState[]): RaceResultEntry[] {
+  computeRankings(karts);
+  return [...karts]
+    .sort((a, b) => a.rank - b.rank)
+    .map((k) => ({
+      id: k.id,
+      name: k.name,
+      color: k.color,
+      rank: k.rank,
+      finishTimeMs: k.finishTimeMs,
+      isLocal: k.isLocal,
+      isCpu: k.isCpu,
+      chassisId: k.chassisId,
+      tireId: k.tireId,
+    }));
+}
+
 export function rollRandomItem(rank: number, totalRacers: number, rng = Math.random): ItemType {
   const r = rng();
   const isTrailing = totalRacers > 1 && rank >= Math.ceil(totalRacers * 0.6);
@@ -829,6 +850,7 @@ export function stepHazardsAndProjectiles(params: {
 
     let consumed = false;
     for (const kart of karts) {
+      if (kart.finished) continue;
       if (!h.settled && kart.id === h.ownerId) continue;
       if (kart.invulnTimer > 0) continue;
       const dx = kart.x - h.x;
@@ -931,6 +953,7 @@ export function stepHazardsAndProjectiles(params: {
 
     let hit = false;
     for (const kart of karts) {
+      if (kart.finished) continue;
       if (kart.id === p.ownerId && p.ttl > 5.1) continue;
       if (kart.invulnTimer > 0) continue;
       const dx = kart.x - p.x;
@@ -1178,7 +1201,7 @@ export function computeCpuInput(
   const itemAggression =
     directive?.itemAggression ?? (difficulty === 'hard' ? 0.95 : difficulty === 'normal' ? 0.7 : 0.32);
 
-  if (kart.heldItem) {
+  if (kart.heldItem && !kart.finished) {
     if (kart.heldItem === 'mushroom' || kart.heldItem === 'golden_compass') {
       if (Math.abs(angleDiff) < 0.35 && Math.random() < itemAggression) {
         itemJustPressed = true;

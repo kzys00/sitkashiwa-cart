@@ -54,6 +54,9 @@ const INITIAL_HUD: RaceHudState = {
   starActive: false,
   slipstreamPct: 0,
   elapsedMs: 0,
+  localFinished: false,
+  finishedCount: 0,
+  localFinishTimeMs: null,
   minimapKarts: [],
   nameplates: [],
 };

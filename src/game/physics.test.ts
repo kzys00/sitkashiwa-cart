@@ -7,6 +7,8 @@ import {
 } from './catalog';
 import {
   ABSOLUTE_MAX_SPEED,
+  areAllKartsFinished,
+  buildFinalRaceResults,
   computeCpuInput,
   computeRankings,
   createInitialKartState,
@@ -737,5 +739,92 @@ test('CPU hitting a frontal building wall or obstacle reverses while turning, th
   assert.ok(Math.abs(headingDelta) > 0.25, 'CPU must rotate heading while reversing/escaping');
   assert.equal(resumedForwardTurn, true, 'CPU must transition to forward+turn in Phase 2 to clear wall');
 });
+
+test('results remain gated until every kart finishes and finished auto-drive karts cruise cleanly', () => {
+  const course = COURSES.outer;
+  const slot0 = getStartingGridSlot(course, 0);
+  const slot1 = getStartingGridSlot(course, 1);
+
+  const localKart = createInitialKartState({
+    id: 'local_p1',
+    name: 'Player',
+    color: '#EF4444',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: false,
+    isLocal: true,
+    spawnX: slot0.x,
+    spawnZ: slot0.z,
+    spawnHeading: slot0.heading,
+    course,
+  }).kart;
+
+  const cpuKart = createInitialKartState({
+    id: 'cpu_0',
+    name: 'CPU',
+    color: '#2563EB',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: true,
+    isLocal: false,
+    spawnX: slot1.x,
+    spawnZ: slot1.z,
+    spawnHeading: slot1.heading,
+    course,
+  }).kart;
+
+  // Player finishes first while CPU is still racing
+  localKart.finished = true;
+  localKart.finishTimeMs = 41230;
+  localKart.heldItem = 'mushroom';
+  assert.equal(areAllKartsFinished([localKart, cpuKart]), false, 'Must wait until CPU finishes too');
+
+  // Auto-driving finished kart drives forward smoothly without firing items
+  const autoDrive = computeCpuInput(localKart, course, 'normal', [localKart, cpuKart], 0);
+  assert.equal(autoDrive.input.forward, true);
+  assert.equal(autoDrive.input.itemJustPressed, false, 'Finished auto-driving kart must not use items');
+
+  // Finished kart is untouched by placed hazards while cruising
+  const hazard: HazardEntity = {
+    id: 'h_post_goal',
+    type: 'pencil',
+    ownerId: 'cpu_0',
+    x: localKart.x,
+    y: 0,
+    z: localKart.z,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rotationY: 0,
+    settled: true,
+    ttl: 15,
+  };
+  const hazRes = stepHazardsAndProjectiles({
+    hazards: [hazard],
+    projectiles: [],
+    itemBoxes: [],
+    karts: [localKart, cpuKart],
+    course,
+    itemsEnabled: true,
+    dt: 0.016,
+  });
+  assert.equal(hazRes.hitKartIds.length, 0, 'Finished auto-drive kart must ignore hazards');
+  assert.equal(localKart.spinTimer, 0);
+
+  // CPU finishes afterward -> now everyone is finished and final rankings reflect exact times
+  cpuKart.finished = true;
+  cpuKart.finishTimeMs = 45890;
+  assert.equal(areAllKartsFinished([localKart, cpuKart]), true);
+
+  const results = buildFinalRaceResults([cpuKart, localKart]);
+  assert.equal(results.length, 2);
+  assert.equal(results[0].id, 'local_p1');
+  assert.equal(results[0].rank, 1);
+  assert.equal(results[0].finishTimeMs, 41230);
+  assert.equal(results[1].id, 'cpu_0');
+  assert.equal(results[1].rank, 2);
+  assert.equal(results[1].finishTimeMs, 45890);
+});
+
 
 

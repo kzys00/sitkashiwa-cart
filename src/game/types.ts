@@ -250,6 +250,9 @@ export interface RaceHudState {
   starActive: boolean;
   slipstreamPct: number; // 0..100 drafting charge meter
   elapsedMs: number;
+  localFinished: boolean;
+  finishedCount: number;
+  localFinishTimeMs: number | null;
   minimapKarts: Array<{
     id: string;
     x: number;

@@ -24,6 +24,8 @@ import {
   type KartMeshRig,
 } from '../game/models';
 import {
+  areAllKartsFinished,
+  buildFinalRaceResults,
   computeCpuInput,
   computeRankings,
   createInitialKartState,
@@ -244,6 +246,8 @@ export function RaceViewport({
     let countdownTimer = 0;
     let raceElapsedMs = 0;
     let raceFinishNotified = false;
+    let localGoalAnnounced = false;
+    let finishTimerId: number | null = null;
     let lastBeepSec = 4;
     let bannerTimer = 0;
     let netSyncAccum = 0;
@@ -467,6 +471,11 @@ export function RaceViewport({
       lastBeepSec = 4;
       raceElapsedMs = 0;
       raceFinishNotified = false;
+      localGoalAnnounced = false;
+      if (finishTimerId !== null) {
+        window.clearTimeout(finishTimerId);
+        finishTimerId = null;
+      }
       prevLocalLap = 1;
       trauma = 0;
       onStatusBannerRef.current(null);
@@ -720,29 +729,11 @@ export function RaceViewport({
                 kart.lap === curSettings.laps ? 'FINAL LAP!' : `LAP ${kart.lap}`
               );
             }
-            if (res.events.finished && !raceFinishNotified) {
-              raceFinishNotified = true;
+            if (res.events.finished && !localGoalAnnounced) {
+              localGoalAnnounced = true;
               soundEngine.playFinish();
-              bannerTimer = 2.0;
+              bannerTimer = 2.4;
               onStatusBannerRef.current('GOAL!!');
-
-              computeRankings(karts);
-              const results: RaceResultEntry[] = [...karts]
-                .sort((a, b) => a.rank - b.rank)
-                .map((k, idx) => ({
-                  id: k.id,
-                  name: k.name,
-                  color: k.color,
-                  rank: k.rank,
-                  finishTimeMs:
-                    k.finishTimeMs ??
-                    Math.round(raceElapsedMs + (idx + 1) * 1800 + Math.max(0, (curSettings.laps - k.trackProgress) * 14000)),
-                  isLocal: k.isLocal,
-                  isCpu: k.isCpu,
-                  chassisId: k.chassisId,
-                  tireId: k.tireId,
-                }));
-              window.setTimeout(() => onRaceFinishRef.current(results), 950);
             }
 
             // Item use by local player
@@ -800,7 +791,7 @@ export function RaceViewport({
             );
             kartSteps.set(kart.id, res.accumulatedSteps);
 
-            if (raceStarted && input.itemJustPressed && kart.heldItem) {
+            if (raceStarted && !kart.finished && input.itemJustPressed && kart.heldItem) {
               const usedRes = useKartItem(kart, throwForward, kart.id);
               if (usedRes.spawnedHazard) {
                 hazards.push(usedRes.spawnedHazard);
@@ -878,6 +869,25 @@ export function RaceViewport({
         }
 
         computeRankings(karts);
+
+        if (!raceFinishNotified && areAllKartsFinished(karts)) {
+          raceFinishNotified = true;
+          const results = buildFinalRaceResults(karts);
+          if (!localGoalAnnounced) {
+            localGoalAnnounced = true;
+            soundEngine.playFinish();
+            bannerTimer = 2.0;
+            onStatusBannerRef.current('GOAL!!');
+          } else {
+            soundEngine.playFinish();
+            bannerTimer = 1.6;
+            onStatusBannerRef.current('全員ゴール！結果発表！');
+          }
+          finishTimerId = window.setTimeout(() => {
+            finishTimerId = null;
+            onRaceFinishRef.current(results);
+          }, 1050);
+        }
 
         // Broadcast PeerJS states at 20Hz
         netSyncAccum += dt;
@@ -1187,6 +1197,9 @@ export function RaceViewport({
               Math.round((localK.slipstreamCharge / SLIPSTREAM_CHARGE_SECONDS) * 100)
             ),
             elapsedMs: raceElapsedMs,
+            localFinished: localK.finished,
+            finishedCount: karts.filter((k) => k.finished).length,
+            localFinishTimeMs: localK.finishTimeMs,
             minimapKarts: karts.map((k) => ({
               id: k.id,
               x: k.x,
@@ -1224,6 +1237,10 @@ export function RaceViewport({
 
     return () => {
       disposed = true;
+      if (finishTimerId !== null) {
+        window.clearTimeout(finishTimerId);
+        finishTimerId = null;
+      }
       geminiAbortRef.current?.abort();
       geminiAbortRef.current = null;
       cancelAnimationFrame(frameId);
