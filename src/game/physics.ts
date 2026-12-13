@@ -257,24 +257,38 @@ export function stepKartPhysics(
     kart.pendingRampBoost = 0;
   }
 
-  if ((newSurface.inGap && kart.y < -0.78) || (!newSurface.inGap && kart.y < -0.45)) {
-    // Fell into a jump gap pit -> rescue right before the pre-pit ramp!
+  if (newSurface.inGap && kart.y < -0.78) {
+    // Fell into a jump gap pit -> rescue along centerline with enough runway to clear the ramp!
     const n = course.samples.length;
-    const gap = newSurface.inGap ?? getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
-    const baseIdx = 'startIdx' in gap ? gap.startIdx : gap.idx;
-    const rescueIdx = (baseIdx - 12 + n) % n;
+    const baseIdx = newSurface.inGap.startIdx;
+    let rescueIdx = (baseIdx - 12 + n) % n;
+    let runwayDist = 0;
+    let stepBack = 0;
+    while (runwayDist < 34 && stepBack < 22) {
+      const prevIdx = (baseIdx - stepBack + n) % n;
+      const nextBackIdx = (prevIdx - 1 + n) % n;
+      runwayDist += Math.hypot(
+        course.samples[prevIdx].x - course.samples[nextBackIdx].x,
+        course.samples[prevIdx].z - course.samples[nextBackIdx].z
+      );
+      rescueIdx = nextBackIdx;
+      stepBack += 1;
+    }
     const rescueSample = course.samples[rescueIdx];
     kart.x = rescueSample.x;
     kart.z = rescueSample.z;
     kart.y = 1.4;
     kart.vy = 0;
-    kart.speed = 10;
+    kart.speed = 14;
     kart.heading = Math.atan2(rescueSample.tx, rescueSample.tz);
     kart.grounded = false;
     kart.pendingRampBoost = 0;
     kart.slipstreamCharge = 0;
+    kart.slowTimer = 0;
+    kart.wallReverseTimer = 0;
+    kart.cpuBlockedTimer = 0;
     kart.invulnTimer = 1.8;
-    kart.pitRespawnTimer = 1.1;
+    kart.pitRespawnTimer = 1.25;
     events.fellInPit = true;
   } else if (kart.y <= floorY) {
     kart.y = floorY;
@@ -1200,15 +1214,44 @@ export function computeCpuInput(
       }
     }
 
-    // Align near centerline when approaching a pre-pit ramp so CPUs jump cleanly over pits
+    // Align straight through upcoming pre-pit ramps (no curve-cutting or braking before jump!)
+    let approachingGapRamp = false;
     for (const gap of course.gaps) {
+      const fwdSteps = (gap.startIdx - kart.waypointIdx + n) % n;
       const gDist = Math.hypot(gap.x - kart.x, gap.z - kart.z);
-      if (gDist < 24) {
-        laneOffset *= 0.35;
-        tx = target.x + target.nx * laneOffset;
-        tz = target.z + target.nz * laneOffset;
+      if (gDist < 48 && fwdSteps <= 16) {
+        approachingGapRamp = true;
+        const ramp = course.ramps.find((r) => r.id === `${gap.id}_ramp`);
+        if (ramp) {
+          const rdx = ramp.x - kart.x;
+          const rdz = ramp.z - kart.z;
+          const rDot = rdx * Math.sin(ramp.rotY) + rdz * Math.cos(ramp.rotY);
+          if (rDot > -2.5) {
+            // Aim squarely at the ramp center (with tiny safe lane offset) before launch
+            const safeBias = Math.max(-2.2, Math.min(2.2, laneOffset * 0.25));
+            const rnx = -Math.cos(ramp.rotY);
+            const rnz = Math.sin(ramp.rotY);
+            tx = ramp.x + rnx * safeBias;
+            tz = ramp.z + rnz * safeBias;
+          } else {
+            // Already on ramp lip / crossing gap -> aim directly at gap exit centerline
+            const exitS = course.samples[(gap.endIdx + 3) % n];
+            tx = exitS.x;
+            tz = exitS.z;
+          }
+        } else {
+          const shortTarget = course.samples[(kart.waypointIdx + 4) % n];
+          tx = shortTarget.x;
+          tz = shortTarget.z;
+        }
         break;
       }
+    }
+
+    if (!approachingGapRamp && kart.pitRespawnTimer > 0) {
+      const shortTarget = course.samples[(kart.waypointIdx + 4) % n];
+      tx = shortTarget.x;
+      tz = shortTarget.z;
     }
   }
 
@@ -1223,8 +1266,13 @@ export function computeCpuInput(
   const deadzone = difficulty === 'hard' ? 0.04 : difficulty === 'normal' ? 0.08 : 0.15;
   const brakeThreshold = difficulty === 'hard' ? 0.92 : difficulty === 'normal' ? 0.76 : 0.56;
   const cornerTargetRatio = difficulty === 'hard' ? 0.86 : difficulty === 'normal' ? 0.78 : 0.72;
+  const onRampOrNearGap =
+    getSurfaceAt(course, kart.x, kart.z).ramp !== null ||
+    course.gaps.some((g) => Math.hypot(g.x - kart.x, g.z - kart.z) < 28);
   const cornerBrake =
-    Math.abs(angleDiff) > brakeThreshold && kart.speed > maxAllowed * cornerTargetRatio;
+    !onRampOrNearGap &&
+    Math.abs(angleDiff) > brakeThreshold &&
+    kart.speed > maxAllowed * cornerTargetRatio;
   const shouldThrottle = !cornerBrake;
 
   let itemJustPressed = false;

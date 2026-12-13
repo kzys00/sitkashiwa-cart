@@ -867,5 +867,100 @@ test('angled wall and guardrail contact slides smoothly forward without reversin
   assert.ok(scraper.speed > 20, `Angled wall scrape must retain forward glide speed (got ${scraper.speed.toFixed(1)})`);
 });
 
+test('CPUs on curved pre-pit ramps never get stuck repeating pit falls across courses and difficulties', () => {
+  for (const cid of ['senshu_campus', 'senshu_oval', 'outer', 'ultra_grand'] as const) {
+    const course = COURSES[cid];
+    const gap = course.gaps[0];
+    const n = course.samples.length;
+    const spawnIdx = (gap.startIdx - 14 + n) % n;
+    const s = course.samples[spawnIdx];
+
+    for (const diff of ['easy', 'normal', 'hard'] as const) {
+      const { kart, accumulatedSteps } = createInitialKartState({
+        id: `cpu_ramp_${cid}_${diff}`,
+        name: 'RampCPU',
+        color: '#2563EB',
+        chassisId: 'standard',
+        tireId: 'normal',
+        isCpu: true,
+        isLocal: false,
+        spawnX: s.x,
+        spawnZ: s.z,
+        spawnHeading: Math.atan2(s.tx, s.tz),
+        course,
+      });
+      kart.speed = 14;
+      kart.pitRespawnTimer = 1.25;
+
+      const extremeDir: CpuAiDirective = {
+        id: kart.id,
+        speedScale: 1,
+        lookAheadSteps: diff === 'easy' ? 13 : 9,
+        laneBias: -5.5,
+        itemAggression: 0.5,
+        gapJumpConfidence: 0.5,
+        tacticLabel: 'イン攻め',
+      };
+
+      let steps = accumulatedSteps;
+      let pitFalls = 0;
+      let cleared = false;
+      for (let i = 0; i < 140; i++) {
+        const { input } = computeCpuInput(kart, course, diff, [kart], 0, extremeDir);
+        const res = stepKartPhysics(kart, steps, input, course, 3, i * 40, 0.04, true);
+        steps = res.accumulatedSteps;
+        if (res.events.fellInPit) pitFalls++;
+        if (((kart.waypointIdx - gap.endIdx + n) % n) >= 3 && ((kart.waypointIdx - gap.endIdx + n) % n) < 30) {
+          cleared = true;
+          break;
+        }
+      }
+
+      assert.equal(pitFalls, 0, `${cid} (${diff}) CPU must clear gap without falling after rescue`);
+      assert.equal(cleared, true, `${cid} (${diff}) CPU must advance cleanly past gap exit`);
+    }
+  }
+
+  // Steep solid-ground landing from an extra ramp at max dt=0.05 must never false-trigger fellInPit
+  const outer = COURSES.outer;
+  const er = outer.ramps.find((r) => r.id === 'outer_er1')!;
+  const fx = Math.sin(er.rotY);
+  const fz = Math.cos(er.rotY);
+  const { kart: lander, accumulatedSteps } = createInitialKartState({
+    id: 'er_lander',
+    name: 'Lander',
+    color: '#10B981',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: true,
+    isLocal: false,
+    spawnX: er.x - fx * 3,
+    spawnZ: er.z - fz * 3,
+    spawnHeading: er.rotY,
+    course: outer,
+  });
+  lander.speed = 31;
+  let steps = accumulatedSteps;
+  let sawPit = false;
+  let sawBoost = false;
+  for (let i = 0; i < 45; i++) {
+    const res = stepKartPhysics(
+      lander,
+      steps,
+      { ...IDLE_INPUT, forward: true },
+      outer,
+      3,
+      i * 50,
+      0.05,
+      true
+    );
+    steps = res.accumulatedSteps;
+    if (res.events.fellInPit) sawPit = true;
+    if (res.events.rampLandBoost) sawBoost = true;
+  }
+  assert.equal(sawPit, false, 'Solid-ground landing from extraRamp must never trigger fellInPit');
+  assert.equal(sawBoost, true, 'Extra ramp landing must still trigger rampLandBoost');
+});
+
 
 

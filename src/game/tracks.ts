@@ -206,7 +206,7 @@ function buildGapWithPreRamp(
     x: rx,
     z: rz,
     rotY: Math.atan2(rtx, rtz),
-    width: Math.max(8.5, roadHalfWidth * 1.45),
+    width: roadHalfWidth * 2,
     length: rampLength,
     height: 1.75,
     boostSpeed: 9.5,
