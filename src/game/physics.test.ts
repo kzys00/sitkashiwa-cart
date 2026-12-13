@@ -826,5 +826,46 @@ test('results remain gated until every kart finishes and finished auto-drive kar
   assert.equal(results[1].finishTimeMs, 45890);
 });
 
+test('angled wall and guardrail contact slides smoothly forward without reversing or stalling', () => {
+  const course = COURSES.outer;
+  const s0 = course.samples[12];
+  const trackHeading = Math.atan2(s0.tx, s0.tz);
+
+  // Place player kart near right guardrail angled ~22 deg into the barrier
+  const startLat = course.roadHalfWidth + 0.4;
+  const { kart: scraper, accumulatedSteps } = createInitialKartState({
+    id: 'wall_scraper',
+    name: 'Scraper',
+    color: '#EF4444',
+    chassisId: 'standard',
+    tireId: 'normal',
+    isCpu: true,
+    isLocal: false,
+    spawnX: s0.x + s0.nx * startLat,
+    spawnZ: s0.z + s0.nz * startLat,
+    spawnHeading: trackHeading + 0.35,
+    course,
+  });
+  scraper.speed = 26;
+
+  let steps = accumulatedSteps;
+  for (let i = 0; i < 20; i++) {
+    const res = stepKartPhysics(
+      scraper,
+      steps,
+      { ...IDLE_INPUT, forward: true },
+      course,
+      3,
+      i * 33,
+      0.033,
+      true
+    );
+    steps = res.accumulatedSteps;
+  }
+
+  assert.equal(scraper.wallReverseTimer, 0, 'Angled wall scrape must not arm reverse timer');
+  assert.ok(scraper.speed > 20, `Angled wall scrape must retain forward glide speed (got ${scraper.speed.toFixed(1)})`);
+});
+
 
 

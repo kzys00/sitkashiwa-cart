@@ -17,7 +17,7 @@ export async function fetchGeminiCpuStrategies(params: {
   signal?: AbortSignal;
 }): Promise<{ ok: true; data: CpuStrategyResponse } | { ok: false; error: string }> {
   const { course, difficulty, totalLaps, karts, hazards = [], unifiedMaxSpeed, signal } = params;
-  const cpuKarts = karts.filter((k) => k.isCpu && !k.finished);
+  const cpuKarts = karts.filter((k) => (k.isCpu && !k.finished) || (k.isLocal && k.finished));
   if (cpuKarts.length === 0) {
     return {
       ok: true,

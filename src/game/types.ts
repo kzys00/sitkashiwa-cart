@@ -1,4 +1,4 @@
-export type GameScreen = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover';
+export type GameScreen = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover' | 'replay';
 
 export type PlayMode = 'solo' | 'host' | 'client';
 
@@ -253,6 +253,7 @@ export interface RaceHudState {
   localFinished: boolean;
   finishedCount: number;
   localFinishTimeMs: number | null;
+  autoDriveTactic?: string | null;
   minimapKarts: Array<{
     id: string;
     x: number;
@@ -273,6 +274,42 @@ export interface RaceResultEntry {
   isCpu: boolean;
   chassisId: ChassisId;
   tireId: TireId;
+}
+
+export interface ReplayKartSample {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  speed: number;
+  steerAngle: number;
+  boost: boolean;
+  star: boolean;
+  shield: boolean;
+  spin: boolean;
+}
+
+export interface ReplayFrame {
+  tMs: number;
+  karts: ReplayKartSample[];
+}
+
+export interface RaceReplayData {
+  courseId: CourseId;
+  edition: GameEdition;
+  localPlayerId: string;
+  totalLaps: number;
+  durationMs: number;
+  racers: Array<{
+    id: string;
+    name: string;
+    color: string;
+    chassisId: ChassisId;
+    tireId: TireId;
+    isLocal: boolean;
+  }>;
+  frames: ReplayFrame[];
 }
 
 // PeerJS wire protocol messages

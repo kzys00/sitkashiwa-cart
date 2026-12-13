@@ -4,6 +4,7 @@ import { GarageViewport } from './components/GarageViewport';
 import { RaceHud } from './components/RaceHud';
 import { RaceViewport } from './components/RaceViewport';
 import { PauseModal, ResultsModal } from './components/ResultsModal';
+import { ReplayTheater } from './components/ReplayTheater';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleMenu } from './components/TitleMenu';
 import { soundEngine } from './game/audio';
@@ -24,6 +25,7 @@ import type {
   PlayerLobbyInfo,
   PlayMode,
   RaceHudState,
+  RaceReplayData,
   RaceResultEntry,
   RoomSettings,
   TireId,
@@ -103,6 +105,7 @@ export default function App() {
   const [hud, setHud] = useState<RaceHudState>(INITIAL_HUD);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [raceResults, setRaceResults] = useState<RaceResultEntry[]>([]);
+  const [raceReplay, setRaceReplay] = useState<RaceReplayData | null>(null);
 
   const peerManagerRef = useRef<PeerRoomManager | null>(null);
   const raceNetHandlerRef = useRef<((msg: NetMessage) => void) | null>(null);
@@ -120,13 +123,21 @@ export default function App() {
     soundEngine.setMuted(gameSettings.muted);
   }, [gameSettings.muted]);
 
-  // Switch Mario-Kart-style looping BGM across Garage Lobby & Race
   useEffect(() => {
-    if (screen === 'lobby') {
+    soundEngine.setBgmCourse(roomSettings.courseId);
+  }, [roomSettings.courseId]);
+
+  // Switch Mario-Kart-style multi-course BGM across Title, Garage, Race, and Results/Replay
+  useEffect(() => {
+    if (screen === 'title') {
+      soundEngine.setBgmMode('title');
+    } else if (screen === 'lobby') {
       soundEngine.setBgmMode('garage');
     } else if (screen === 'playing') {
       const isFinalLap = hud.lap >= roomSettings.laps && roomSettings.laps > 1;
       soundEngine.setBgmMode(isFinalLap ? 'race_final' : 'race');
+    } else if (screen === 'gameover' || screen === 'replay') {
+      soundEngine.setBgmMode('results');
     } else {
       soundEngine.setBgmMode('none');
     }
@@ -354,8 +365,9 @@ export default function App() {
     saveSettings(next);
   };
 
-  const handleRaceFinish = useCallback((results: RaceResultEntry[]) => {
+  const handleRaceFinish = useCallback((results: RaceResultEntry[], replay: RaceReplayData) => {
     setRaceResults(results);
+    setRaceReplay(replay);
     setScreen('gameover');
   }, []);
 
@@ -370,6 +382,13 @@ export default function App() {
           tireId={tireId}
           playerColor={localColor}
           quality={gameSettings.quality}
+        />
+      ) : screen === 'replay' && raceReplay ? (
+        <ReplayTheater
+          replay={raceReplay}
+          quality={gameSettings.quality}
+          onBackToResults={() => setScreen('gameover')}
+          onReturnTitle={handleLeaveToTitle}
         />
       ) : (
         <RaceViewport
@@ -443,6 +462,7 @@ export default function App() {
           playMode={playMode}
           onResume={() => setScreen('playing')}
           onRestart={() => {
+            if (playMode !== 'solo') return;
             setRaceSessionId((id) => id + 1);
             setScreen('playing');
           }}
@@ -456,7 +476,15 @@ export default function App() {
           results={raceResults}
           playMode={playMode}
           isHost={playMode !== 'client'}
+          hasReplay={Boolean(raceReplay && raceReplay.frames.length > 0)}
+          onWatchReplay={() => {
+            if (raceReplay && raceReplay.frames.length > 0) {
+              soundEngine.playClick();
+              setScreen('replay');
+            }
+          }}
           onPlayAgain={() => {
+            if (playMode !== 'solo') return;
             setRaceSessionId((id) => id + 1);
             setScreen('playing');
           }}

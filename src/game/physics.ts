@@ -304,24 +304,51 @@ export function stepKartPhysics(
   let escapeHintZ: number | null = null;
   const preColSpeed = kart.speed;
 
-  // Building collisions (buildings act directly as corridor walls)
+  // Building collisions (buildings act directly as smooth-sliding corridor walls)
   const preBx = kart.x;
   const preBz = kart.z;
   const bCol = resolveBuildingCollision(course.id, kart.x, kart.z, KART_RADIUS);
   if (bCol.hit) {
     kart.x = bCol.x;
     kart.z = bCol.z;
-    kart.speed *= 0.72;
-    events.hitObstacle = true;
-    const pushDot = (bCol.x - preBx) * fx + (bCol.z - preBz) * fz;
-    if (pushDot < -0.015 || Math.abs(preColSpeed) < 9) {
-      frontalWallHit = true;
-      escapeHintX = bCol.x + (bCol.x - preBx) * 6;
-      escapeHintZ = bCol.z + (bCol.z - preBz) * 6;
+    const px = bCol.x - preBx;
+    const pz = bCol.z - preBz;
+    const pLen = Math.hypot(px, pz);
+    if (pLen > 1e-4) {
+      const wnx = px / pLen;
+      const wnz = pz / pLen;
+      const intoWall = Math.max(0, -(fx * wnx + fz * wnz));
+      const slideRatio = Math.sqrt(Math.max(0, 1 - intoWall * intoWall));
+      // Preserve tangential speed while scraping angled walls; only scrub heavily on dead-on impacts
+      kart.speed *= 0.86 + 0.12 * slideRatio;
+
+      // Gently deflect kart nose along the forward-facing wall tangent so scraping slides smoothly
+      if (intoWall < 0.86) {
+        let tanX = -wnz;
+        let tanZ = wnx;
+        if (tanX * fx + tanZ * fz < 0) {
+          tanX = -tanX;
+          tanZ = -tanZ;
+        }
+        const tanHeading = Math.atan2(tanX, tanZ);
+        let tDiff = tanHeading - kart.heading;
+        while (tDiff > Math.PI) tDiff -= Math.PI * 2;
+        while (tDiff < -Math.PI) tDiff += Math.PI * 2;
+        kart.heading += tDiff * Math.min(1, 5.2 * dt);
+      }
+
+      if (intoWall >= 0.85 || (intoWall > 0.45 && Math.abs(preColSpeed) < 5)) {
+        frontalWallHit = true;
+        escapeHintX = bCol.x + wnx * 8;
+        escapeHintZ = bCol.z + wnz * 8;
+      }
+    } else {
+      kart.speed *= 0.9;
     }
+    events.hitObstacle = true;
   }
 
-  // Track obstacle collisions
+  // Track obstacle collisions (slide cleanly past edges, only stall on dead-center impacts)
   for (const obs of course.obstacles) {
     const dx = kart.x - obs.x;
     const dz = kart.z - obs.z;
@@ -329,13 +356,16 @@ export function stepKartPhysics(
     const d2 = dx * dx + dz * dz;
     if (d2 < minDist * minDist && kart.y < obs.height) {
       const dist = Math.sqrt(d2) || 0.01;
+      const nx = dx / dist;
+      const nz = dz / dist;
       const push = minDist - dist;
-      kart.x += (dx / dist) * push;
-      kart.z += (dz / dist) * push;
-      kart.speed *= isStar ? 0.92 : 0.48;
+      kart.x += nx * push;
+      kart.z += nz * push;
+      const intoObs = Math.max(0, -(fx * nx + fz * nz));
+      const slideObs = Math.sqrt(Math.max(0, 1 - intoObs * intoObs));
+      kart.speed *= isStar ? 0.94 : 0.68 + 0.24 * slideObs;
       events.hitObstacle = true;
-      const aheadDot = (obs.x - preBx) * fx + (obs.z - preBz) * fz;
-      if (aheadDot > 0.15) {
+      if (intoObs > 0.8) {
         frontalWallHit = true;
         // Aim escape perpendicular to obstacle away from kart's side
         const obsTrack = getNearestTrackInfo(course, obs.x, obs.z, kart.waypointIdx);
@@ -353,7 +383,7 @@ export function stepKartPhysics(
     }
   }
 
-  // Roadside Guardrail / Wall Containment (yields slightly only where buildings act directly as walls)
+  // Roadside Guardrail / Wall Containment (smooth rail-sliding without snagging or reversing)
   const edgeCheck = getNearestTrackInfo(course, kart.x, kart.z, kart.waypointIdx);
   const s = edgeCheck.sample;
   const offX = kart.x - s.x;
@@ -374,16 +404,17 @@ export function stepKartPhysics(
       const excess = Math.abs(signedLateral) - clampLimit;
       kart.x -= s.nx * sign * excess;
       kart.z -= s.nz * sign * excess;
-      kart.speed *= 0.88;
       const wallFacingDot = sign * (fx * s.nx + fz * s.nz);
-      if (wallFacingDot > 0.34) {
+      const slideGuard = Math.sqrt(Math.max(0, 1 - Math.max(0, wallFacingDot) ** 2));
+      kart.speed *= 0.94 + 0.05 * slideGuard;
+      if (wallFacingDot > 0.85 && Math.abs(kart.speed) < 6.0) {
         frontalWallHit = true;
       }
       const trackHeading = Math.atan2(s.tx, s.tz);
       let diff = trackHeading - kart.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      kart.heading += diff * Math.min(1, 5.5 * dt);
+      kart.heading += diff * Math.min(1, 7.5 * dt);
     }
   }
 

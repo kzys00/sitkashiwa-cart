@@ -280,16 +280,21 @@ export function RaceHud({
         </div>
       </div>
 
-      {/* Post-Goal Auto-Drive Spectate Pill while awaiting remaining racers */}
+      {/* Post-Goal Gemini Auto-Drive Spectate Banner while awaiting remaining racers */}
       {hud.localFinished && hud.finishedCount < hud.totalRacers && (
         <div
           data-testid="waiting-all-finish-banner"
           className="fixed inset-x-0 top-20 md:top-24 flex justify-center px-4"
         >
-          <div className="bg-slate-950/90 border-2 border-amber-400/80 rounded-2xl px-5 py-2 shadow-2xl flex items-center gap-3">
+          <div className="bg-slate-950/92 border-2 border-amber-400/80 rounded-2xl px-5 py-2 shadow-2xl flex flex-wrap items-center justify-center gap-2.5">
             <span className="text-xs md:text-sm font-black tracking-wide text-amber-300">
-              GOAL! 自動走行中
+              GOAL! Gemini自動走行中
             </span>
+            {hud.autoDriveTactic && (
+              <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-[11px] font-bold text-sky-200">
+                {hud.autoDriveTactic}
+              </span>
+            )}
             <span className="h-3.5 w-px bg-white/20" />
             <span className="text-xs md:text-sm font-bold text-slate-100">
               全員のゴール後に結果発表（{hud.finishedCount} / {hud.totalRacers}台）

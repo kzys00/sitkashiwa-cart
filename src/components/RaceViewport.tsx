@@ -52,7 +52,9 @@ import type {
   ProjectileEntity,
   QualityMode,
   RaceHudState,
+  RaceReplayData,
   RaceResultEntry,
+  ReplayFrame,
   RoomSettings,
 } from '../game/types';
 import type { PeerRoomManager } from '../net/peerManager';
@@ -68,7 +70,7 @@ interface RaceViewportProps {
   quality: QualityMode;
   peerManager: PeerRoomManager | null;
   onHudUpdate: (hud: RaceHudState) => void;
-  onRaceFinish: (results: RaceResultEntry[]) => void;
+  onRaceFinish: (results: RaceResultEntry[], replay: RaceReplayData) => void;
   onStatusBanner: (msg: string | null) => void;
   registerNetHandler: (handler: (msg: NetMessage) => void) => void;
 }
@@ -243,18 +245,21 @@ export function RaceViewport({
     let projectileMeshes = new Map<string, THREE.Group>();
     let itemBoxes: ItemBoxState[] = [];
     let countdownValue = 3;
-    let countdownTimer = 0;
+    let countdownTimer = 3.0;
     let raceElapsedMs = 0;
     let raceFinishNotified = false;
     let localGoalAnnounced = false;
     let finishTimerId: number | null = null;
-    let lastBeepSec = 4;
+    let lastBeepSec = 3;
     let bannerTimer = 0;
     let netSyncAccum = 0;
     let hudAccum = 0;
+    let replayAccum = 0;
+    let replayFrames: ReplayFrame[] = [];
     let trauma = 0;
     let prevLocalLap = 1;
     let flyoverAngle = 0.4;
+    let lastTimeMs = performance.now();
 
     // Input tracking on window
     const keysDown = new Set<string>();
@@ -320,8 +325,8 @@ export function RaceViewport({
       unifiedMaxSpeed: number,
       nowMs: number
     ) => {
-      if (geminiPendingRef.current || curSettings.cpuCount <= 0) return;
-      if (!activeKarts.some((k) => k.isCpu && !k.finished)) return;
+      if (geminiPendingRef.current) return;
+      if (!activeKarts.some((k) => (k.isCpu && !k.finished) || (k.isLocal && k.finished))) return;
 
       geminiPendingRef.current = true;
       geminiLastFetchMsRef.current = nowMs;
@@ -467,11 +472,14 @@ export function RaceViewport({
       }
 
       countdownValue = 3;
-      countdownTimer = 2.6;
-      lastBeepSec = 4;
+      countdownTimer = 3.0;
+      lastBeepSec = 3;
       raceElapsedMs = 0;
       raceFinishNotified = false;
       localGoalAnnounced = false;
+      replayAccum = 0;
+      replayFrames = [];
+      hudAccum = 0.07;
       if (finishTimerId !== null) {
         window.clearTimeout(finishTimerId);
         finishTimerId = null;
@@ -490,6 +498,12 @@ export function RaceViewport({
 
       if (!isSoftwareGl) {
         renderer.compile(scene, camera);
+      }
+
+      // Reset frame clock after scene compile so "3" gets a full, exact 1.0s interval
+      lastTimeMs = performance.now();
+      if (screenRef.current === 'playing') {
+        soundEngine.playCountdownBeep(3);
       }
     };
 
@@ -531,7 +545,6 @@ export function RaceViewport({
     simRef.current = { rebuildSession, handleNetMessage };
     rebuildSession();
 
-    let lastTimeMs = performance.now();
     let frameId = 0;
     let disposed = false;
 
@@ -623,12 +636,21 @@ export function RaceViewport({
         })();
 
         const isHostOrSoloNow = !peerManagerRef.current || peerManagerRef.current.getIsHost();
+        const geminiTargets = isHostOrSoloNow
+          ? karts.filter((k) => (k.isCpu && !k.finished) || (k.isLocal && k.finished))
+          : karts.filter((k) => k.isLocal && k.finished);
         if (
-          isHostOrSoloNow &&
-          curSettings.cpuCount > 0 &&
-          (geminiLastFetchMsRef.current === 0 || nowMs - geminiLastFetchMsRef.current >= 5000)
+          geminiTargets.length > 0 &&
+          (geminiLastFetchMsRef.current === 0 || nowMs - geminiLastFetchMsRef.current >= 4500)
         ) {
-          triggerGeminiCpuUpdate(course, curSettings, karts, hazards, localKartStats.maxSpeed, nowMs);
+          triggerGeminiCpuUpdate(
+            course,
+            curSettings,
+            isHostOrSoloNow ? karts : karts.filter((k) => !k.isCpu),
+            hazards,
+            localKartStats.maxSpeed,
+            nowMs
+          );
         }
 
         const bnd = bindingsRef.current;
@@ -676,9 +698,18 @@ export function RaceViewport({
         let cpuIdx = 0;
         for (const kart of karts) {
           if (kart.isLocal) {
-            // If finished, let gentle AI cruise the kart cleanly past finish line
+            // Post-goal auto-driving controlled by Gemini tactical directives
             const activeInput = kart.finished
-              ? computeCpuInput(kart, course, 'normal', karts, 0, undefined, hazards, localKartStats.maxSpeed).input
+              ? computeCpuInput(
+                  kart,
+                  course,
+                  'hard',
+                  karts,
+                  0,
+                  cpuDirectivesRef.current.get(kart.id),
+                  hazards,
+                  localKartStats.maxSpeed
+                ).input
               : localInput;
             const steps = kartSteps.get(kart.id) ?? 0;
             const res = stepKartPhysics(
@@ -734,6 +765,14 @@ export function RaceViewport({
               soundEngine.playFinish();
               bannerTimer = 2.4;
               onStatusBannerRef.current('GOAL!!');
+              triggerGeminiCpuUpdate(
+                course,
+                curSettings,
+                isHostOrSolo ? karts : karts.filter((k) => !k.isCpu),
+                hazards,
+                localKartStats.maxSpeed,
+                nowMs
+              );
             }
 
             // Item use by local player
@@ -870,8 +909,68 @@ export function RaceViewport({
 
         computeRankings(karts);
 
+        // Capture replay snapshot at ~18Hz once GO!! fires
+        if (raceStarted && !raceFinishNotified) {
+          replayAccum += dt;
+          if ((replayFrames.length === 0 || replayAccum >= 0.055) && replayFrames.length < 5600) {
+            replayAccum = 0;
+            replayFrames.push({
+              tMs: Math.round(raceElapsedMs),
+              karts: karts.map((k) => ({
+                id: k.id,
+                x: Math.round(k.x * 100) / 100,
+                y: Math.round(k.y * 100) / 100,
+                z: Math.round(k.z * 100) / 100,
+                heading: Math.round(k.heading * 1000) / 1000,
+                speed: Math.round(k.speed * 10) / 10,
+                steerAngle: Math.round(k.steerAngle * 100) / 100,
+                boost: k.boostTimer > 0,
+                star: k.starTimer > 0,
+                shield: k.shieldTimer > 0,
+                spin: k.spinTimer > 0,
+              })),
+            });
+          }
+        }
+
         if (!raceFinishNotified && areAllKartsFinished(karts)) {
           raceFinishNotified = true;
+          replayFrames.push({
+            tMs: Math.round(raceElapsedMs),
+            karts: karts.map((k) => ({
+              id: k.id,
+              x: Math.round(k.x * 100) / 100,
+              y: Math.round(k.y * 100) / 100,
+              z: Math.round(k.z * 100) / 100,
+              heading: Math.round(k.heading * 1000) / 1000,
+              speed: Math.round(k.speed * 10) / 10,
+              steerAngle: Math.round(k.steerAngle * 100) / 100,
+              boost: k.boostTimer > 0,
+              star: k.starTimer > 0,
+              shield: k.shieldTimer > 0,
+              spin: k.spinTimer > 0,
+            })),
+          });
+          const replayData: RaceReplayData = {
+            courseId: curSettings.courseId,
+            edition: curSettings.edition ?? getEditionFromCourseId(curSettings.courseId),
+            localPlayerId:
+              (karts.find((k) => k.isLocal) ?? karts[0])?.id ?? localPlayerIdRef.current,
+            totalLaps: curSettings.laps,
+            durationMs: Math.max(
+              Math.round(raceElapsedMs),
+              replayFrames[replayFrames.length - 1]?.tMs ?? 0
+            ),
+            racers: karts.map((k) => ({
+              id: k.id,
+              name: k.name,
+              color: k.color,
+              chassisId: k.chassisId,
+              tireId: k.tireId,
+              isLocal: k.isLocal,
+            })),
+            frames: replayFrames,
+          };
           const results = buildFinalRaceResults(karts);
           if (!localGoalAnnounced) {
             localGoalAnnounced = true;
@@ -885,7 +984,7 @@ export function RaceViewport({
           }
           finishTimerId = window.setTimeout(() => {
             finishTimerId = null;
-            onRaceFinishRef.current(results);
+            onRaceFinishRef.current(results, replayData);
           }, 1050);
         }
 
@@ -1200,6 +1299,9 @@ export function RaceViewport({
             localFinished: localK.finished,
             finishedCount: karts.filter((k) => k.finished).length,
             localFinishTimeMs: localK.finishTimeMs,
+            autoDriveTactic: localK.finished
+              ? (cpuDirectivesRef.current.get(localK.id)?.tacticLabel ?? 'Gemini自動走行')
+              : null,
             minimapKarts: karts.map((k) => ({
               id: k.id,
               x: k.x,

@@ -1,4 +1,4 @@
-import { Trophy, Play, Home, Wrench, SlidersHorizontal } from 'lucide-react';
+import { Trophy, Play, Home, Wrench, SlidersHorizontal, Film } from 'lucide-react';
 import type { PlayMode, RaceResultEntry } from '../game/types';
 
 interface PauseModalProps {
@@ -72,6 +72,8 @@ interface ResultsModalProps {
   results: RaceResultEntry[];
   playMode: PlayMode;
   isHost: boolean;
+  hasReplay: boolean;
+  onWatchReplay: () => void;
   onPlayAgain: () => void;
   onReturnLobby: () => void;
   onReturnTitle: () => void;
@@ -90,6 +92,8 @@ export function ResultsModal({
   results,
   playMode,
   isHost,
+  hasReplay,
+  onWatchReplay,
   onPlayAgain,
   onReturnLobby,
   onReturnTitle,
@@ -145,6 +149,18 @@ export function ResultsModal({
             </li>
           ))}
         </ol>
+
+        {hasReplay && (
+          <button
+            type="button"
+            data-testid="watch-replay-btn"
+            onClick={onWatchReplay}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-black text-sm shadow-lg cursor-pointer"
+          >
+            <Film className="w-4 h-4" />
+            レース動画・マルチカメラリプレイを見る（DL可）
+          </button>
+        )}
 
         <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
           {playMode === 'solo' && (
