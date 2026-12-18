@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { SlidersHorizontal, Users, UserPlus, Play, AlertCircle } from 'lucide-react';
 import { EDITION_META } from '../game/catalog';
 import type { GameEdition } from '../game/types';
+import { normalizeRoomCode } from '../net/peerManager';
 
 interface TitleMenuProps {
   edition: GameEdition;
@@ -14,6 +15,7 @@ interface TitleMenuProps {
   onOpenSettings: () => void;
   netStatus: 'idle' | 'connecting' | 'connected' | 'error';
   netError: string | null;
+  onClearNetError?: () => void;
 }
 
 export function TitleMenu({
@@ -27,9 +29,11 @@ export function TitleMenu({
   onOpenSettings,
   netStatus,
   netError,
+  onClearNetError,
 }: TitleMenuProps) {
   const [modalMode, setModalMode] = useState<'none' | 'create' | 'join'>('none');
   const [roomInput, setRoomInput] = useState('');
+  const [isComposingRoom, setIsComposingRoom] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [flipCount, setFlipCount] = useState(0);
 
@@ -48,23 +52,26 @@ export function TitleMenu({
       return;
     }
     setLocalError(null);
+    onClearNetError?.();
     await onCreateRoom(trimmed);
   };
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = playerName.trim();
-    const trimmedRoom = roomInput.trim();
+    const normalizedRoom = normalizeRoomCode(roomInput);
     if (!trimmedName) {
       setLocalError('プレイヤー名を入力してください');
       return;
     }
-    if (!trimmedRoom) {
-      setLocalError('ルームIDを入力してください');
+    if (normalizedRoom.length !== 6) {
+      setLocalError('英数字6文字のルームコードを入力してください');
       return;
     }
+    setRoomInput(normalizedRoom);
     setLocalError(null);
-    await onJoinRoom(trimmedRoom, trimmedName);
+    onClearNetError?.();
+    await onJoinRoom(normalizedRoom, trimmedName);
   };
 
   const accentBtnClass =
@@ -174,6 +181,7 @@ export function TitleMenu({
                 type="button"
                 onClick={() => {
                   setLocalError(null);
+                  onClearNetError?.();
                   setModalMode('create');
                 }}
                 className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -186,6 +194,7 @@ export function TitleMenu({
                 type="button"
                 onClick={() => {
                   setLocalError(null);
+                  onClearNetError?.();
                   setModalMode('join');
                 }}
                 className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-bold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -221,7 +230,9 @@ export function TitleMenu({
               {modalMode === 'create' ? 'オンラインルームを作成' : 'オンラインルームに参加'}
             </h2>
             <p className="text-xs text-slate-400 mb-4">
-              PeerJS公開サーバーを経由して友だちとリアルタイム通信を行います。
+              {modalMode === 'create'
+                ? 'PeerJS通信で友だちとリアルタイム対戦できる英数字6文字のルームを作成します。'
+                : 'ホストから共有された英数字6文字のルームコードを入力して参加します。'}
             </p>
 
             <form
@@ -245,15 +256,35 @@ export function TitleMenu({
               {modalMode === 'join' && (
                 <div>
                   <label htmlFor="modal-room-id" className="block text-xs font-semibold text-slate-300 mb-1">
-                    ルームID
+                    ルームコード（英数字6文字）
                   </label>
                   <input
                     id="modal-room-id"
                     type="text"
+                    inputMode="text"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={12}
                     value={roomInput}
-                    onChange={(e) => setRoomInput(e.target.value)}
-                    placeholder="例: KASHIWA-AB12C"
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-sm font-mono uppercase focus:outline-none focus:border-amber-400"
+                    onCompositionStart={() => setIsComposingRoom(true)}
+                    onCompositionEnd={(e) => {
+                      setIsComposingRoom(false);
+                      setRoomInput(normalizeRoomCode(e.currentTarget.value));
+                      setLocalError(null);
+                      onClearNetError?.();
+                    }}
+                    onChange={(e) => {
+                      setLocalError(null);
+                      onClearNetError?.();
+                      if (isComposingRoom) {
+                        setRoomInput(e.target.value);
+                      } else {
+                        setRoomInput(normalizeRoomCode(e.target.value));
+                      }
+                    }}
+                    placeholder="例: A7K9P2"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-base tracking-[0.22em] font-mono uppercase focus:outline-none focus:border-amber-400"
                   />
                 </div>
               )}
@@ -268,7 +299,11 @@ export function TitleMenu({
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setModalMode('none')}
+                  onClick={() => {
+                    setLocalError(null);
+                    onClearNetError?.();
+                    setModalMode('none');
+                  }}
                   className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold cursor-pointer"
                 >
                   キャンセル

@@ -30,7 +30,7 @@ import type {
   RoomSettings,
   TireId,
 } from './game/types';
-import { PeerRoomManager } from './net/peerManager';
+import { normalizeRoomCode, PeerRoomManager } from './net/peerManager';
 
 const INITIAL_ROOM_SETTINGS: RoomSettings = {
   edition: 'shiba',
@@ -203,6 +203,7 @@ export default function App() {
     if (peerManagerRef.current) {
       peerManagerRef.current.destroy();
     }
+    setNetError(null);
     const mgr = new PeerRoomManager({
       onStatusChange: (status, errMsg) => {
         setNetStatus(status);
@@ -213,7 +214,11 @@ export default function App() {
         setRoomSettings(settings);
         setLocalPlayerId(myId);
         const me = players.find((p) => p.id === myId);
-        if (me) setIsReady(me.ready);
+        if (me) {
+          setIsReady(me.ready);
+          setChassisId(me.chassisId);
+          setTireId(me.tireId);
+        }
       },
       onRaceStart: (settings, players) => {
         setRoomSettings(settings);
@@ -291,10 +296,11 @@ export default function App() {
   const handleJoinRoom = async (targetCode: string, name: string) => {
     soundEngine.playClick();
     const mgr = ensurePeerManager();
+    const normalized = normalizeRoomCode(targetCode);
     try {
-      await mgr.joinRoom(targetCode, name, chassisId, tireId);
+      await mgr.joinRoom(normalized, name, chassisId, tireId);
       setPlayMode('client');
-      setRoomId(targetCode.trim().toUpperCase());
+      setRoomId(mgr.getRoomId() || normalized);
       setIsReady(false);
       setScreen('lobby');
     } catch {
@@ -420,6 +426,7 @@ export default function App() {
           onOpenSettings={() => setShowSettingsModal(true)}
           netStatus={netStatus}
           netError={netError}
+          onClearNetError={() => setNetError(null)}
         />
       )}
 
@@ -433,6 +440,7 @@ export default function App() {
           chassisId={chassisId}
           tireId={tireId}
           isReady={isReady}
+          netError={playMode === 'client' ? netError : null}
           onSelectChassis={handleSelectChassis}
           onSelectTire={handleSelectTire}
           onUpdateSettings={handleUpdateRoomSettings}

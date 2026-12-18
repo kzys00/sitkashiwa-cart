@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Check, Copy, Crown, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Copy, Crown, SlidersHorizontal } from 'lucide-react';
 import { getCampusDataForCourse } from '../game/campus';
 import {
   CHASSIS_CATALOG,
@@ -30,6 +30,7 @@ interface GarageLobbyProps {
   chassisId: ChassisId;
   tireId: TireId;
   isReady: boolean;
+  netError?: string | null;
   onSelectChassis: (id: ChassisId) => void;
   onSelectTire: (id: TireId) => void;
   onUpdateSettings: (next: RoomSettings) => void;
@@ -53,6 +54,7 @@ export function GarageLobby({
   chassisId,
   tireId,
   isReady,
+  netError,
   onSelectChassis,
   onSelectTire,
   onUpdateSettings,
@@ -126,6 +128,13 @@ export function GarageLobby({
               <span>ROOM: {roomId}</span>
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
             </button>
+          )}
+
+          {netError && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-950/90 border border-red-700 text-red-200 text-xs font-semibold">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{netError}</span>
+            </div>
           )}
         </div>
 

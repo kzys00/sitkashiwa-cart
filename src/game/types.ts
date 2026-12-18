@@ -315,6 +315,7 @@ export interface RaceReplayData {
 // PeerJS wire protocol messages
 export type NetMessage =
   | { type: 'join_request'; name: string; chassisId: ChassisId; tireId: TireId }
+  | { type: 'join_rejected'; reason: string }
   | { type: 'welcome'; playerId: string; players: PlayerLobbyInfo[]; settings: RoomSettings }
   | { type: 'lobby_state'; players: PlayerLobbyInfo[]; settings: RoomSettings }
   | { type: 'player_update'; chassisId: ChassisId; tireId: TireId; ready: boolean; name?: string }

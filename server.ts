@@ -1,8 +1,10 @@
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -265,6 +267,154 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws/room' });
+
+  interface RelayRoom {
+    host: WebSocket;
+    hostId: string;
+    guests: Map<string, WebSocket>;
+  }
+
+  const relayRooms = new Map<string, RelayRoom>();
+
+  const sendJson = (ws: WebSocket, payload: unknown) => {
+    if (ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore send errors on closing socket
+      }
+    }
+  };
+
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      const tagged = client as WebSocket & { isAlive?: boolean };
+      if (tagged.isAlive === false) {
+        client.terminate();
+        continue;
+      }
+      tagged.isAlive = false;
+      try {
+        client.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, 20000);
+
+  wss.on('close', () => clearInterval(heartbeat));
+
+  wss.on('connection', (ws, req) => {
+    const tagged = ws as WebSocket & { isAlive?: boolean };
+    tagged.isAlive = true;
+    ws.on('pong', () => {
+      tagged.isAlive = true;
+    });
+
+    const url = new URL(req.url || '/ws/room', `http://127.0.0.1:${PORT}`);
+    const role = url.searchParams.get('role');
+    const roomCode = (url.searchParams.get('room') || '').trim().toUpperCase();
+    const clientId = (url.searchParams.get('clientId') || '').trim();
+
+    if (!/^[A-Z0-9]{6}$/.test(roomCode) || !clientId) {
+      sendJson(ws, { kind: 'error', code: 'INVALID_PARAMS' });
+      ws.close();
+      return;
+    }
+
+    if (role === 'host') {
+      const existing = relayRooms.get(roomCode);
+      if (existing && existing.host.readyState === WebSocket.OPEN) {
+        sendJson(ws, { kind: 'error', code: 'ROOM_TAKEN' });
+        ws.close();
+        return;
+      }
+      const room: RelayRoom = {
+        host: ws,
+        hostId: clientId,
+        guests: new Map(),
+      };
+      relayRooms.set(roomCode, room);
+      sendJson(ws, { kind: 'room_ready', room: roomCode });
+
+      ws.on('message', (raw) => {
+        try {
+          const parsed = JSON.parse(String(raw)) as {
+            kind?: string;
+            targetId?: string;
+            msg?: unknown;
+          };
+          if (parsed.kind !== 'send' || !parsed.msg) return;
+          const out = { kind: 'msg', fromId: room.hostId, msg: parsed.msg };
+          if (parsed.targetId) {
+            const target = room.guests.get(parsed.targetId);
+            if (target) sendJson(target, out);
+          } else {
+            for (const g of room.guests.values()) {
+              sendJson(g, out);
+            }
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      });
+
+      ws.on('close', () => {
+        const cur = relayRooms.get(roomCode);
+        if (cur && cur.host === ws) {
+          for (const g of cur.guests.values()) {
+            sendJson(g, { kind: 'host_closed' });
+            g.close();
+          }
+          relayRooms.delete(roomCode);
+        }
+      });
+      return;
+    }
+
+    if (role === 'guest') {
+      const room = relayRooms.get(roomCode);
+      if (!room || room.host.readyState !== WebSocket.OPEN) {
+        sendJson(ws, { kind: 'error', code: 'ROOM_NOT_FOUND' });
+        ws.close();
+        return;
+      }
+      const prevGuest = room.guests.get(clientId);
+      if (prevGuest && prevGuest !== ws) {
+        prevGuest.close();
+      }
+      room.guests.set(clientId, ws);
+      sendJson(ws, { kind: 'joined', room: roomCode });
+
+      ws.on('message', (raw) => {
+        try {
+          const parsed = JSON.parse(String(raw)) as {
+            kind?: string;
+            msg?: unknown;
+          };
+          if (parsed.kind !== 'send' || !parsed.msg) return;
+          sendJson(room.host, { kind: 'msg', fromId: clientId, msg: parsed.msg });
+        } catch {
+          // ignore malformed messages
+        }
+      });
+
+      ws.on('close', () => {
+        const cur = relayRooms.get(roomCode);
+        if (cur && cur.guests.get(clientId) === ws) {
+          cur.guests.delete(clientId);
+          sendJson(cur.host, { kind: 'guest_left', clientId });
+        }
+      });
+      return;
+    }
+
+    sendJson(ws, { kind: 'error', code: 'INVALID_ROLE' });
+    ws.close();
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -282,7 +432,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
